@@ -22,6 +22,7 @@ import { resolvers } from "./graphql/resolvers.js";
 import { typeDefs } from "./graphql/schema.js";
 import { createComplexityPlugin } from "./graphql/complexityPlugin.js";
 import { attachChatSocketServer } from "./realtime/chatSocketServer.js";
+import { attachDraftSocketServer, DRAFT_SOCKET_PATH } from "./realtime/draftSocketServer.js";
 import {
   attachNotificationSocketServer,
   NOTIFICATION_SOCKET_PATH,
@@ -322,7 +323,8 @@ async function startServer(): Promise<void> {
   });
 
   // Real-time league chat and user notifications share the HTTP server's port
-  chatSocketServer = attachChatSocketServer(httpServer, { passthroughPaths: [NOTIFICATION_SOCKET_PATH, LIVE_SOCKET_PATH] });
+  chatSocketServer = attachChatSocketServer(httpServer, { passthroughPaths: [NOTIFICATION_SOCKET_PATH, LIVE_SOCKET_PATH, DRAFT_SOCKET_PATH] });
+    attachDraftSocketServer(httpServer);
   notificationSocketServer = attachNotificationSocketServer(httpServer);
   liveSocketServer = attachLiveSocketServer(httpServer);
   startTransactionCoordinator();
