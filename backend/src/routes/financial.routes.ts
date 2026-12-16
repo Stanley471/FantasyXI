@@ -37,12 +37,17 @@ import {
   applyMicropaymentStateUpdateHandler,
   disputeMicropaymentChannelHandler,
   settleGameweekMicropaymentChannelsHandler,
+} from "../controllers/micropayment.controller.js";
+import {
   inspectLeagueDisputeArbitrationHandler,
   inspectRefundProposalHandler,
   initiateRefundProposalHandler,
   signRefundProposalHandler,
   broadcastRefundProposalHandler,
   processDisputeTimeoutsHandler,
+} from "../controllers/escrowArbitration.controller.js";
+
+import { referralRewards } from "../services/financial/referralRewardsService.js";
 
 const router = Router({ mergeParams: true });
 // Private high-roller leagues require a ZK buy-in range proof with each deposit
@@ -67,6 +72,8 @@ router.post("/verify", walletVerificationRateLimiter, verifyPayment);
 router.get("/settlement-plan", getSettlementPlan);
 router.post("/settle", requireRole(UserRole.ADMIN), executeSettlement);
 router.get("/affiliate-dashboard", getAffiliateDashboard);
+router.get("/referral-payouts", requirePermission(Permission.AFFILIATE_READ_OWN), referralRewards);
+router.post("/referral-rewards/distribute", requireRole(UserRole.ADMIN), mutationRateLimiter, referralRewards);
 router.get("/requirement", requirePermission(Permission.PAYMENT_MANAGE_OWN), getPaymentRequirement);
 router.post("/submit", mutationRateLimiter, walletVerificationRateLimiter, requirePermission(Permission.PAYMENT_MANAGE_OWN), depositRangeProof, submitPayment);
 router.post("/verify", mutationRateLimiter, walletVerificationRateLimiter, requirePermission(Permission.PAYMENT_MANAGE_OWN), verifyPayment);

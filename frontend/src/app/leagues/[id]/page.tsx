@@ -16,6 +16,7 @@ import { StandingsTable } from "@/components/leagues/StandingsTable";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
+import { ActivityFeed } from "@/components/league/ActivityFeed";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
 import { InvitationManager } from "@/components/leagues/InvitationManager";
@@ -597,6 +598,8 @@ export default function LeagueDetailPage({
               )}
             </ErrorBoundary>
           </div>
+
+          {user && (isMember || isCreator) && <ActivityFeed leagueId={league.id} />}
 
           {user && (isMember || isCreator) && (
             <ErrorBoundary

@@ -86,6 +86,7 @@ function RegisterForm() {
         password,
         username: username.trim(),
         name: name.trim() || undefined,
+        referralCode: searchParams.get("ref") || undefined,
       });
 
       if (response?.data?.token && response?.data?.user) {

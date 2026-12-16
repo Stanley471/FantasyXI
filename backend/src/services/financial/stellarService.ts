@@ -21,6 +21,7 @@ import {
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
+import { getUsdcAsset } from "../../config/stellar.js";
 import {
   getSorobanRpcServer,
   stellarConfig,
@@ -935,6 +936,28 @@ export class StellarService {
    * reported as a clean abort (no funds moved) with a retry hint; an
    * ambiguous network failure is resolved by looking the hash up on Horizon.
    */
+  /** Signs a USDC payment from `secret`; submit it with submitPathPayment. */
+  public async buildUsdcPayment(secret: string, destination: string, amount: string): Promise<{ xdr: string; hash: string }> {
+    const signer = Keypair.fromSecret(secret);
+    const account = await this.runHorizon((server) => server.loadAccount(signer.publicKey()));
+    const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: stellarConfig.networkPassphrase })
+      .addOperation(Operation.payment({ destination, asset: getUsdcAsset(), amount }))
+      .setTimeout(180)
+      .build();
+    tx.sign(signer);
+    return { xdr: tx.toXDR(), hash: Buffer.from(tx.hash()).toString("hex") };
+  }
+
+  public async lookupPayment(hash: string): Promise<"SETTLED" | "FAILED" | "NOT_FOUND"> {
+    try {
+      const record = await this.runHorizon((server) => server.transactions().transaction(hash).call());
+      return record.successful ? "SETTLED" : "FAILED";
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 404) return "NOT_FOUND";
+      throw error;
+    }
+  }
+
   public async submitPathPayment(signedXdr: string): Promise<PathPaymentSubmission> {
     const tx = TransactionBuilder.fromXDR(signedXdr, stellarConfig.networkPassphrase);
     const txHash = Buffer.from(tx.hash()).toString("hex");

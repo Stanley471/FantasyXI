@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { IconCopy, IconCheck } from "@/components/ui/Icons";
+import { ReferralPayouts } from "@/components/ReferralPayouts";
 
 interface AffiliateData {
   referralCode: string;
@@ -52,6 +53,12 @@ export default function AffiliateDashboardPage() {
     fetchAffiliateData();
   }, [toast]);
 
+  const handleShare = () => {
+    if (!data?.referralLink) return;
+    if (!navigator.share) return handleCopy();
+    navigator.share({ title: "Join me on FantasyXI", url: data.referralLink }).catch(() => {});
+  };
+
   const handleCopy = () => {
     if (data?.referralLink) {
       navigator.clipboard.writeText(data.referralLink);
@@ -99,6 +106,13 @@ export default function AffiliateDashboardPage() {
                   className="flex-1 bg-slate-50 border border-slate-200 text-slate-800 font-mono text-xs px-4 py-2.5 rounded-xl focus:outline-none focus:border-[#37003c]"
                 />
                 <button
+                  type="button"
+                  onClick={handleShare}
+                  className="border border-[#37003c] text-[#37003c] font-bold px-6 py-2.5 rounded-xl text-xs"
+                >
+                  Share
+                </button>
+                <button
                   onClick={handleCopy}
                   className="bg-[#37003c] hover:bg-[#26002b] text-white font-bold px-6 py-2.5 rounded-xl transition flex items-center justify-center gap-2 text-xs shadow-xs"
                 >
@@ -135,6 +149,8 @@ export default function AffiliateDashboardPage() {
                 <div className="text-3xl font-black text-emerald-700 mt-2 font-mono">${data.totalEarnedUsdc.toFixed(2)} USDC</div>
               </div>
             </div>
+
+            <ReferralPayouts />
 
             {/* Referred Users Table */}
             <section className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm space-y-4">

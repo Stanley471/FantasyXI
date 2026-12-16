@@ -242,6 +242,23 @@ model Notification {
 
 /// A Stellar wallet linked to a user for USDC payments.
 /// Optional — users can use the platform without one.
+/// One referral fee rebate per paid league membership (#591)
+model ReferralPayout {
+  id            String   @id @default(uuid())
+  referrerId    String   @map("referrer_id")
+  memberId      String   @unique @map("member_id")
+  amount        Decimal  @db.Decimal(10, 2)
+  status        String   @default("PENDING") // PENDING, SUBMITTED, CONFIRMED, FAILED
+  batchId       String   @map("batch_id")
+  stellarTxHash String?  @map("stellar_tx_hash")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([referrerId, createdAt])
+  @@index([batchId])
+  @@map("referral_payouts")
+}
+
 model Wallet {
   id             String   @id @default(uuid())
   userId         String   @unique @map("user_id")
@@ -502,6 +519,7 @@ model League {
   gameweekScores LeagueGameweekScore[]
   invitations   LeagueInvitation[]
   chatMessages  LeagueChatMessage[]
+  playoffBrackets PlayoffBracket[]
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
@@ -1775,5 +1793,4 @@ model FplThrottleTelemetry {
 
   @@index([endpointKey, recordedAt(sort: Desc)])
   @@map("fpl_throttle_telemetry")
-}
 }

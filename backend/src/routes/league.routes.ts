@@ -31,6 +31,8 @@ import { primaryReads } from "../middleware/readConsistency.js";
 import { getChatMessages, postChatMessage } from "../controllers/chat.controller.js";
 import { requireDepositRangeProof } from "../middleware/depositRangeProof.js";
 
+import { leagueActivity } from "../services/league/activityFeedService.js";
+
 const router = Router();
 
 // POST /api/v1/leagues (Protected: creator identity derived from token)
@@ -101,6 +103,9 @@ router.post(
   leagueInviteRateLimiter,
   inviteLeagueMemberByEmail
 );
+
+// Activity feed: post-deadline transfers and chips (members and creator, #587)
+router.get("/:leagueId/activity", requireAuth, leagueActivity);
 
 // League chat (Protected: creator and members only). History is read from the
 // primary so a message is never missing right after it was posted.
