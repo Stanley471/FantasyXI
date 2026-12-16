@@ -10,6 +10,7 @@
  * - Enforces zero lost cents via PrizeService.
  */
 
+import { applyWeeklyPot } from "./weeklyPot.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { prisma } from "../../config/db.js";
 import { stellarConfig } from "../../config/stellar.js";
@@ -845,7 +846,7 @@ export class FinancialService {
       return new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime();
     });
 
-    const winners: SettlementWinner[] = [];
+    let winners: SettlementWinner[] = [];
     let rankOffset = 0;
     while (rankOffset < Math.min(sortedMembers.length, distribution.payouts.length)) {
       const points = sortedMembers[rankOffset].squad?.totalPoints || 0;
@@ -870,6 +871,18 @@ export class FinancialService {
         });
       }
       rankOffset = groupEnd;
+    }
+
+    // Manager of the Week side-pot (#596): carve weekly prizes out of the net pool
+    const motwPotBps = league.motwPotBps ?? 0;
+    if (motwPotBps > 0 && distribution.prizePool > 0) {
+      const scores = await this.db.squadGameweekScore.findMany({
+        where: {
+          squadId: { in: paidMembers.map((m: any) => m.squadId) },
+          gameweekId: { gte: league.startGameweekId, lte: league.endGameweekId },
+        },
+      });
+      winners = applyWeeklyPot(distribution.prizePool, motwPotBps, winners, sortedMembers, scores);
     }
 
     const proofHash = createSettlementProof({
@@ -899,7 +912,7 @@ export class FinancialService {
       netPrizePool: distribution.prizePool,
       winners,
       ...(heldWinnerUserIds.length > 0 ? { heldWinnerUserIds } : {}),
-      ...(league.payoutPreset && league.payoutPreset !== "standard" && distribution.prizePool > 0 && winners.length > 0
+      ...((motwPotBps > 0 || (league.payoutPreset && league.payoutPreset !== "standard")) && distribution.prizePool > 0 && winners.length > 0
         ? { distributionBps: PrizeService.encodeSorobanPayoutAmounts(winners.map((winner) => winner.prizeAmount), distribution.prizePool) }
         : {}),
       canSettle: heldWinnerUserIds.length === 0,

@@ -80,3 +80,24 @@ export function formatMessageTime(iso: string, now: Date = new Date()): string {
   if (ageMs < 6 * 86_400_000) return `${date.toLocaleDateString("en-GB", { weekday: "short" })} ${time}`;
   return `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${time}`;
 }
+
+export const REACTION_EMOJIS = ["⚽", "🔥", "👏", "😂", "😮", "😢"];
+
+/** Applies a reaction/pin change without pulling messages that are not loaded into the transcript */
+export function applyUpdate(messages: ChatEntry[], update: ChatEntry): ChatEntry[] {
+  return messages.map((m) => (!m.status && m.id === update.id ? { ...update, clientId: m.clientId } : m));
+}
+
+export function updatePinned<T extends { id: string; pinnedAt?: string }>(pinned: T[], update: T): T[] {
+  const others = pinned.filter((m) => m.id !== update.id);
+  return update.pinnedAt ? [update, ...others] : others;
+}
+
+/** Splits a body so that confirmed mentions can be highlighted */
+export function splitMentions(body: string, mentions: string[] = []): Array<{ text: string; mention: boolean }> {
+  const names = new Set(mentions.map((name) => `@${name.toLowerCase()}`));
+  return body
+    .split(/(@[\w.-]*\w)/)
+    .filter(Boolean)
+    .map((text) => ({ text, mention: names.has(text.toLowerCase()) }));
+}

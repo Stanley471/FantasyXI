@@ -16,6 +16,7 @@ import { StandingsTable } from "@/components/leagues/StandingsTable";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
+import { CommissionerPanel } from "@/components/league/CommissionerPanel";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
 import { InvitationManager } from "@/components/leagues/InvitationManager";
@@ -604,13 +605,15 @@ export default function LeagueDetailPage({
               fallbackTitle="League chat temporarily unavailable"
               resetKeys={[league.id]}
             >
-              <LeagueChat leagueId={league.id} currentUser={{ id: user.id, username: user.username }} />
+              <LeagueChat leagueId={league.id} isCommissioner={isCreator} currentUser={{ id: user.id, username: user.username }} />
             </ErrorBoundary>
           )}
         </div>
 
         {/* Right 1 Col: Prize Payout Calculator & Rules */}
         <div className="space-y-6">
+          {isCreator && <CommissionerPanel leagueId={league.id} />}
+
           {league.isPrivate && isCreator && league.status === LeagueStatus.UPCOMING && (
             <InvitationManager leagueId={league.id} />
           )}

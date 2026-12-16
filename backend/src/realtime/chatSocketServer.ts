@@ -53,6 +53,9 @@ interface ClientFrame {
   token?: unknown;
   body?: unknown;
   clientId?: unknown;
+  messageId?: unknown;
+  emoji?: unknown;
+  pinned?: unknown;
 }
 
 const senders = new WeakMap<WebSocket, BoundedSocketSender>();
@@ -198,6 +201,27 @@ export function attachChatSocketServer(server: Server, options: ChatSocketServer
       }
     };
 
+    // Reaction and pin changes reach everyone (sender included) through the hub
+    const updateMessage = async (frame: ClientFrame) => {
+      try {
+        if (await accountErased(userId!)) return fail(CloseCode.UNAUTHORIZED, "unauthorized");
+        if (frame.type === "pin") await service.setPinned(leagueId, userId!, frame.messageId, frame.pinned);
+        else await service.toggleReaction(leagueId, userId!, frame.messageId, frame.emoji);
+      } catch (error) {
+        const known =
+          error instanceof ChatValidationError ||
+          error instanceof ChatRateLimitError ||
+          error instanceof ChatForbiddenError ||
+          error instanceof ChatNotFoundError;
+        if (!known) console.error("[chat] Failed to update message:", error);
+        send(socket, {
+          type: "error",
+          code: known ? "rejected" : "server_error",
+          message: known ? (error as Error).message : "Message could not be updated",
+        });
+      }
+    };
+
     socket.on("message", (data) => {
       const frame = parseFrame(data);
       if (!frame) {
@@ -221,6 +245,8 @@ export function attachChatSocketServer(server: Server, options: ChatSocketServer
 
       if (frame.type === "message") {
         void postMessage(frame);
+      } else if (frame.type === "react" || frame.type === "pin") {
+        void updateMessage(frame);
       } else {
         send(socket, { type: "error", code: "bad_request", message: "Unknown frame type" });
       }

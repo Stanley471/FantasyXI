@@ -481,6 +481,7 @@ model League {
   scoringConfig   Json?        @map("scoring_config")
   payoutPreset    String       @default("standard") @map("payout_preset")
   payoutSplitsBps Int[]        @default([]) @map("payout_splits_bps")
+  motwPotBps      Int          @default(0) @map("motw_pot_bps")
   /// Private leagues are hidden from public search and joinable only via invitation
   isPrivate       Boolean      @default(false) @map("is_private")
   /// Private high-roller leagues: deposits must carry a zero-knowledge proof
@@ -502,6 +503,7 @@ model League {
   gameweekScores LeagueGameweekScore[]
   invitations   LeagueInvitation[]
   chatMessages  LeagueChatMessage[]
+  playoffBrackets PlayoffBracket[]
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
@@ -1125,12 +1127,26 @@ model LeagueChatMessage {
   userId    String   @map("user_id")
   body      String   @db.VarChar(500)
   createdAt DateTime @default(now()) @map("created_at")
+  mentions  String[] @default([])
+  pinnedAt  DateTime? @map("pinned_at")
+  reactions LeagueChatReaction[]
 
   league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([leagueId, createdAt])
   @@map("league_chat_messages")
+}
+
+model LeagueChatReaction {
+  messageId String @map("message_id")
+  userId    String @map("user_id")
+  emoji     String @db.VarChar(16)
+
+  message LeagueChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId, emoji])
+  @@map("league_chat_reactions")
 }
 
 /// Dead-letter queue entry for a payout batch that failed on-chain.
@@ -1775,5 +1791,4 @@ model FplThrottleTelemetry {
 
   @@index([endpointKey, recordedAt(sort: Desc)])
   @@map("fpl_throttle_telemetry")
-}
 }

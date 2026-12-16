@@ -52,7 +52,7 @@ export async function getChatMessages(req: Request, res: Response, next: NextFun
       before,
       limit: parsedLimit,
     });
-    res.json({ success: true, data: page.messages, meta: { hasMore: page.hasMore } });
+    res.json({ success: true, data: page.messages, meta: { hasMore: page.hasMore, ...(page.pinned.length ? { pinned: page.pinned } : {}) } });
   } catch (error) {
     if (sendChatError(error, res)) return;
     next(error);
@@ -67,6 +67,22 @@ export async function postChatMessage(req: Request, res: Response, next: NextFun
   try {
     const message = await chatService.postMessage(req.params.leagueId as string, req.user!.id, req.body?.body);
     res.status(201).json({ success: true, data: message });
+  } catch (error) {
+    if (sendChatError(error, res)) return;
+    next(error);
+  }
+}
+
+/** POST .../chat/messages/:messageId/reactions { emoji } and PUT .../pin { pinned } */
+export async function updateChatMessage(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const leagueId = req.params.leagueId as string;
+    const messageId = req.params.messageId;
+    const data =
+      req.method === "PUT"
+        ? await chatService.setPinned(leagueId, req.user!.id, messageId, req.body?.pinned)
+        : await chatService.toggleReaction(leagueId, req.user!.id, messageId, req.body?.emoji);
+    res.json({ success: true, data });
   } catch (error) {
     if (sendChatError(error, res)) return;
     next(error);

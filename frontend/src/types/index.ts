@@ -329,6 +329,11 @@ export interface ChatMessage {
   username: string;
   body: string;
   createdAt: string;
+  mentions?: string[];
+  reactions?: Array<{ emoji: string; userIds: string[] }>;
+  pinnedAt?: string;
+  /** Set on live updates to an existing message */
+  updated?: boolean;
 }
 
 /** A message in the UI, including the sender's own messages that are still in flight */

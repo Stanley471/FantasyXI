@@ -23,7 +23,15 @@ export const RATE_LIMIT_WINDOW_MS = 10_000;
 
 const CHAT_MEMBERSHIP_STATUSES: MembershipStatus[] = [MembershipStatus.PENDING, MembershipStatus.ACTIVE];
 
+export const REACTION_EMOJIS = ["⚽", "🔥", "👏", "😂", "😮", "😢"];
+export const MAX_PINNED_MESSAGES = 3;
+
 export interface ChatMessageDto {
+  mentions?: string[];
+  reactions?: Array<{ emoji: string; userIds: string[] }>;
+  pinnedAt?: string;
+  /** Set on live updates to an existing message (reaction or pin change) */
+  updated?: boolean;
   id: string;
   leagueId: string;
   userId: string;
@@ -36,6 +44,7 @@ export interface ChatHistoryPage {
   messages: ChatMessageDto[];
   /** True when older messages exist before the first message returned */
   hasMore: boolean;
+  pinned: ChatMessageDto[];
 }
 
 export class ChatValidationError extends Error {
@@ -203,7 +212,14 @@ export class ChatHub {
   }
 }
 
+export function extractMentions(body: string): string[] {
+  return [...new Set([...body.matchAll(/(?:^|[^\w@])@([\w.-]{1,50})/g)].map((m) => m[1].replace(/[.-]+$/, "").toLowerCase()))];
+}
+
 function toDto(row: {
+  mentions?: string[];
+  pinnedAt?: Date | null;
+  reactions?: Array<{ emoji: string; userId: string }>;
   id: string;
   leagueId: string;
   userId: string;
@@ -218,6 +234,16 @@ function toDto(row: {
     username: row.user.username,
     body: row.body,
     createdAt: row.createdAt.toISOString(),
+    ...(row.mentions?.length ? { mentions: row.mentions } : {}),
+    ...(row.pinnedAt ? { pinnedAt: row.pinnedAt.toISOString() } : {}),
+    ...(row.reactions?.length
+      ? {
+          reactions: REACTION_EMOJIS.map((emoji) => ({
+            emoji,
+            userIds: row.reactions!.filter((r) => r.emoji === emoji).map((r) => r.userId),
+          })).filter((r) => r.userIds.length > 0),
+        }
+      : {}),
   };
 }
 
@@ -225,7 +251,8 @@ export class ChatService {
   constructor(
     private readonly db: PrismaClient = prisma,
     public readonly hub: ChatHub = new ChatHub(),
-    private readonly limiter: ChatRateLimiter = new ChatRateLimiter()
+    private readonly limiter: ChatRateLimiter = new ChatRateLimiter(),
+    private readonly reactionLimiter: ChatRateLimiter = new ChatRateLimiter(20)
   ) {}
 
   /** Throws unless the user is the league creator or a pending/active member. */
@@ -281,11 +308,21 @@ export class ChatService {
       where: { leagueId, ...cursorFilter },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      include: { user: { select: { username: true } } },
+      include: { user: { select: { username: true } }, reactions: true },
+    });
+    const pinnedRows = await this.db.leagueChatMessage.findMany({
+      where: { leagueId, pinnedAt: { not: null } },
+      orderBy: [{ pinnedAt: "desc" }],
+      take: MAX_PINNED_MESSAGES,
+      include: { user: { select: { username: true } }, reactions: true },
     });
 
     const hasMore = rows.length > limit;
-    return { messages: rows.slice(0, limit).reverse().map(toDto), hasMore };
+    return {
+      messages: rows.slice(0, limit).reverse().map(toDto),
+      hasMore,
+      pinned: pinnedRows.filter((r) => r.pinnedAt).map(toDto),
+    };
   }
 
   /** Validates, rate limits, persists and broadcasts a message. */
@@ -298,12 +335,82 @@ export class ChatService {
       throw new ChatRateLimitError(retryAfterMs);
     }
 
+    // Only people in this league can be mentioned
+    const wanted = extractMentions(body);
+    const mentions = wanted.length
+      ? (
+          await this.db.leagueMember.findMany({
+            where: { leagueId, status: { in: CHAT_MEMBERSHIP_STATUSES } },
+            select: { user: { select: { username: true } } },
+          })
+        )
+          .map((m) => m.user.username)
+          .filter((name) => wanted.includes(name.toLowerCase()))
+      : [];
+
     const row = await this.db.leagueChatMessage.create({
-      data: { leagueId, userId, body },
+      data: { leagueId, userId, body, ...(mentions.length ? { mentions } : {}) },
       include: { user: { select: { username: true } } },
     });
 
     const message = toDto(row);
+    this.hub.publish(message);
+    return message;
+  }
+
+  /** Adds the user's reaction, or removes it if already present. */
+  public async toggleReaction(leagueId: string, userId: string, messageId: unknown, emoji: unknown): Promise<ChatMessageDto> {
+    if (typeof emoji !== "string" || !REACTION_EMOJIS.includes(emoji)) {
+      throw new ChatValidationError("Unsupported reaction");
+    }
+    await this.assertCanAccess(leagueId, userId);
+    const retryAfterMs = this.reactionLimiter.consume(`${userId}:${leagueId}`);
+    if (retryAfterMs > 0) throw new ChatRateLimitError(retryAfterMs);
+    const id = await this.requireMessage(leagueId, messageId);
+
+    const key = { messageId: id, userId, emoji };
+    const removed = await this.db.leagueChatReaction.deleteMany({ where: key });
+    if (removed.count === 0) {
+      await this.db.leagueChatReaction.createMany({ data: [key], skipDuplicates: true });
+    }
+    return this.publishUpdate(id);
+  }
+
+  /** Pins or unpins an announcement (league creator only). */
+  public async setPinned(leagueId: string, userId: string, messageId: unknown, pinned: unknown): Promise<ChatMessageDto> {
+    if (typeof pinned !== "boolean") throw new ChatValidationError("pinned must be true or false");
+    const league = await this.db.league.findUnique({ where: { id: leagueId }, select: { creatorId: true } });
+    if (!league) throw new ChatNotFoundError("League not found");
+    if (league.creatorId !== userId) throw new ChatForbiddenError("Only the commissioner can pin messages");
+    const id = await this.requireMessage(leagueId, messageId);
+
+    if (pinned) {
+      const others = await this.db.leagueChatMessage.count({
+        where: { leagueId, pinnedAt: { not: null }, id: { not: id } },
+      });
+      if (others >= MAX_PINNED_MESSAGES) {
+        throw new ChatValidationError(`Only ${MAX_PINNED_MESSAGES} messages can be pinned`);
+      }
+    }
+    await this.db.leagueChatMessage.update({ where: { id }, data: { pinnedAt: pinned ? new Date() : null } });
+    return this.publishUpdate(id);
+  }
+
+  private async requireMessage(leagueId: string, messageId: unknown): Promise<string> {
+    const row =
+      typeof messageId === "string"
+        ? await this.db.leagueChatMessage.findFirst({ where: { id: messageId, leagueId }, select: { id: true } })
+        : null;
+    if (!row) throw new ChatValidationError("Message not found");
+    return row.id;
+  }
+
+  private async publishUpdate(id: string): Promise<ChatMessageDto> {
+    const row = await this.db.leagueChatMessage.findUniqueOrThrow({
+      where: { id },
+      include: { user: { select: { username: true } }, reactions: true },
+    });
+    const message = { ...toDto(row), updated: true };
     this.hub.publish(message);
     return message;
   }
