@@ -392,7 +392,9 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
                   <div className="text-[11px] text-slate-400 font-sans">
                     Manager:{" "}
                     <span className="font-semibold text-slate-300">
-                      @{entry.username}
+                      <a href={`/managers/${encodeURIComponent(entry.userId)}`} className="hover:underline">
+                        @{entry.username}
+                      </a>
                     </span>
                   </div>
                 </td>

@@ -16,6 +16,7 @@ import { StandingsTable } from "@/components/leagues/StandingsTable";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
+import { DisputeReview } from "@/components/league/DisputeReview";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
 import { InvitationManager } from "@/components/leagues/InvitationManager";
@@ -611,6 +612,8 @@ export default function LeagueDetailPage({
 
         {/* Right 1 Col: Prize Payout Calculator & Rules */}
         <div className="space-y-6">
+          {isCreator && <DisputeReview leagueId={league.id} />}
+
           {league.isPrivate && isCreator && league.status === LeagueStatus.UPCOMING && (
             <InvitationManager leagueId={league.id} />
           )}

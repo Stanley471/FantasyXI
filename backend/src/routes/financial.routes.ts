@@ -37,12 +37,15 @@ import {
   applyMicropaymentStateUpdateHandler,
   disputeMicropaymentChannelHandler,
   settleGameweekMicropaymentChannelsHandler,
+} from "../controllers/micropayment.controller.js";
+import {
   inspectLeagueDisputeArbitrationHandler,
   inspectRefundProposalHandler,
   initiateRefundProposalHandler,
   signRefundProposalHandler,
   broadcastRefundProposalHandler,
   processDisputeTimeoutsHandler,
+} from "../controllers/escrowArbitration.controller.js";
 
 const router = Router({ mergeParams: true });
 // Private high-roller leagues require a ZK buy-in range proof with each deposit

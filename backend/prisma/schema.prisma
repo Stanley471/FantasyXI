@@ -502,6 +502,7 @@ model League {
   gameweekScores LeagueGameweekScore[]
   invitations   LeagueInvitation[]
   chatMessages  LeagueChatMessage[]
+  playoffBrackets PlayoffBracket[]
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
@@ -1775,5 +1776,4 @@ model FplThrottleTelemetry {
 
   @@index([endpointKey, recordedAt(sort: Desc)])
   @@map("fpl_throttle_telemetry")
-}
 }

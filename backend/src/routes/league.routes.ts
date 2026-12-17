@@ -31,6 +31,8 @@ import { primaryReads } from "../middleware/readConsistency.js";
 import { getChatMessages, postChatMessage } from "../controllers/chat.controller.js";
 import { requireDepositRangeProof } from "../middleware/depositRangeProof.js";
 
+import { disputeReview } from "../services/league/commissionerEscrowService.js";
+
 const router = Router();
 
 // POST /api/v1/leagues (Protected: creator identity derived from token)
@@ -101,6 +103,10 @@ router.post(
   leagueInviteRateLimiter,
   inviteLeagueMemberByEmail
 );
+
+// Commissioner dispute review and escrow status (creator only, #590)
+router.get("/:leagueId/dispute-review", primaryReads, requireAuth, disputeReview);
+router.post("/:leagueId/dispute-review/:disputeId/notes", requireAuth, mutationRateLimiter, disputeReview);
 
 // League chat (Protected: creator and members only). History is read from the
 // primary so a message is never missing right after it was posted.
