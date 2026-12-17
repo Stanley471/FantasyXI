@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { api, ApiError } from "@/lib/api";
+import { loadLeagueStandingsCache, saveLeagueStandingsCache } from "@/lib/indexedDbCache";
+import { isOfflineError } from "@/lib/offlineStore";
 import {
   League,
   LeagueStandingsEntry,
@@ -86,8 +88,17 @@ export default function LeagueDetailPage({
     league?.status === LeagueStatus.ACTIVE
   );
 
-  // Load league data, standings, and user squads
+  // Load league data, standings (with IndexedDB offline-first cache), and user squads
   const loadLeagueData = useCallback(async () => {
+    const cachedStandings = await loadLeagueStandingsCache(leagueId);
+    if (cachedStandings?.data) {
+      setStandings(cachedStandings.data.standings);
+      if (cachedStandings.data.completedGameweeks) {
+        setCompletedGameweeks(cachedStandings.data.completedGameweeks);
+        setSelectedGameweekId((prev) => prev ?? cachedStandings.data.completedGameweeks?.at(-1)?.id ?? null);
+      }
+    }
+
     try {
       // 1. Fetch league details
       const lgRes = await api.get<{ success: boolean; data: League }>(
@@ -104,11 +115,17 @@ export default function LeagueDetailPage({
       }>(`/api/v1/leagues/${leagueId}/standings`);
       if (stdRes?.data) {
         const data = Array.isArray(stdRes.data) ? stdRes.data : stdRes.data;
-        setStandings(Array.isArray(data) ? data : data.standings);
-        if (!Array.isArray(data) && data.completedGameweeks) {
-          setCompletedGameweeks(data.completedGameweeks);
-          setSelectedGameweekId(data.completedGameweeks.at(-1)?.id ?? null);
+        const nextStandings = Array.isArray(data) ? data : data.standings;
+        const nextCompleted = !Array.isArray(data) ? data.completedGameweeks : undefined;
+        setStandings(nextStandings);
+        if (nextCompleted) {
+          setCompletedGameweeks(nextCompleted);
+          setSelectedGameweekId(nextCompleted.at(-1)?.id ?? null);
         }
+        void saveLeagueStandingsCache(leagueId, {
+          standings: nextStandings,
+          completedGameweeks: nextCompleted,
+        });
       }
 
       // 3. Fetch user's squads if logged in

@@ -5,6 +5,7 @@ import { AuthProvider } from "@/context/AuthContext";
 import { WalletProvider } from "@/context/WalletContext";
 import { ToastProvider } from "@/context/ToastContext";
 import { ThemeProvider } from "@/context/ThemeContext";
+import { LocaleProvider } from "@/context/LocaleContext";
 import { ThemeScript } from "@/components/theme/ThemeScript";
 import { AppShell } from "@/components/layout/AppShell";
 import { TelemetryProvider } from "@/components/layout/TelemetryProvider";
@@ -59,15 +60,17 @@ export default function RootLayout({
       </head>
       <body className="min-h-full flex flex-col bg-[var(--fxi-background)] text-[var(--fxi-foreground)] font-sans selection:bg-[var(--fxi-primary)] selection:text-white">
         <ThemeProvider>
-          <AuthProvider>
-            <WalletProvider>
-              <ToastProvider>
-                <TelemetryProvider>
-                  <AppShell>{children}</AppShell>
-                </TelemetryProvider>
-              </ToastProvider>
-            </WalletProvider>
-          </AuthProvider>
+          <LocaleProvider>
+            <AuthProvider>
+              <WalletProvider>
+                <ToastProvider>
+                  <TelemetryProvider>
+                    <AppShell>{children}</AppShell>
+                  </TelemetryProvider>
+                </ToastProvider>
+              </WalletProvider>
+            </AuthProvider>
+          </LocaleProvider>
         </ThemeProvider>
       </body>
     </html>
