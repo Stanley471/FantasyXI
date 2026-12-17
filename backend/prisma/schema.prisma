@@ -995,6 +995,8 @@ model SorobanContractEvent {
   id                       String   @id
   contractId               String   @map("contract_id")
   eventName                String   @map("event_name")
+  /// Event schema version; unversioned historical events default to 1
+  schemaVersion            Int      @default(1) @map("schema_version")
   /// LeagueDeposit, Settlement, Refund, FeeWithdrawal, Affiliate, Governance or Other
   category                 String
   /// Contract league ID (decimal string) for league-scoped events
