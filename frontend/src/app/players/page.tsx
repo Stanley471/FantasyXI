@@ -489,8 +489,16 @@ export default function PlayersPage() {
             </div>
           </>
         ) : (
-          <div className="py-20 text-center text-slate-500 text-xs">
-            No footballers found matching the specified filters.
+          <div className="py-20 px-6 text-center text-slate-500 text-xs" role="status">
+            <IconSearch className="w-8 h-8 mx-auto mb-3 text-slate-300" />
+            <p className="font-semibold text-slate-700">
+              {search.trim()
+                ? `No players match “${search.trim()}”.`
+                : "No players match the selected filters."}
+            </p>
+            <p className="mt-1 text-slate-400">
+              Try a different name or broaden your position and club filters.
+            </p>
           </div>
         )}
       </div>

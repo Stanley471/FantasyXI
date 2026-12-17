@@ -10,6 +10,9 @@ import {
   activateChip,
   cancelChip,
   getSquadValuation,
+  getTeamRating,
+  getDoubleGameweekAdvisor,
+  getRateMyTeam,
 } from "../controllers/squad.controller.js";
 import { requireAuth, requirePermission } from "../middleware/authMiddleware.js";
 import { Permission } from "../types/index.js";
@@ -50,6 +53,18 @@ router.get("/:id", getSquadById);
 
 // GET /api/v1/squads/:id/value (Public: bank, squad and total team value using live FPL prices)
 router.get("/:id/value", getSquadValuation);
+
+// Rate My Team interactive breakdown (issue #604)
+router.get("/:id/rating", getTeamRating);
+router.get("/:id/rate", getTeamRating);
+
+// Automated Double Gameweek captaincy and chip advisor (issue #605)
+router.get("/:id/dgw-advisor", getDoubleGameweekAdvisor);
+router.get("/:id/dgw-advisor/:gameweekId", getDoubleGameweekAdvisor);
+router.get("/:id/double-gameweek-advisor", getDoubleGameweekAdvisor);
+
+// GET /api/v1/squads/:id/rate-my-team (Public: tactical squad analysis)
+router.get("/:id/rate-my-team", getRateMyTeam);
 
 // PUT /api/v1/squads/:id (Protected: update user's own squad)
 router.put(

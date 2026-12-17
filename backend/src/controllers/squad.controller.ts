@@ -15,6 +15,20 @@ import {
   SquadLockConflictError,
 } from "../services/lockManager.js";
 import { scoringService } from "../services/scoring/scoringService.js";
+import { DraftOwnershipConflictError } from "../services/draft/draftOwnershipService.js";
+import {
+  teamRatingService,
+  TeamRatingNotFoundError,
+} from "../services/analytics/teamRatingService.js";
+import {
+  doubleGameweekAdvisorService,
+  DoubleGameweekAdvisorNotFoundError,
+  DoubleGameweekAdvisorValidationError,
+} from "../services/fpl/doubleGameweekAdvisorService.js";
+import {
+  rateMyTeamService,
+  RateMyTeamNotFoundError,
+} from "../services/squad/rateMyTeamService.js";
 
 /**
  * Squad Controller.
@@ -132,6 +146,33 @@ export async function previewCaptaincySwap(
   }
 }
 
+/**
+ * GET /api/v1/squads/:id/rate-my-team?horizon=5
+ * Tactical breakdown of squad balance, fixture difficulty, captaincy and risk.
+ */
+export async function getRateMyTeam(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const horizon = req.query.horizon === undefined ? 5 : Number(req.query.horizon);
+    if (!Number.isInteger(horizon) || horizon < 1 || horizon > 10) {
+      res.status(400).json({ success: false, message: "horizon must be between 1 and 10" });
+      return;
+    }
+
+    const report = await rateMyTeamService.analyzeSquad(req.params.id as string, horizon);
+    res.status(200).json({ success: true, data: report });
+  } catch (error) {
+    if (error instanceof RateMyTeamNotFoundError) {
+      res.status(404).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+}
+
 export async function updateSquad(
   req: Request,
   res: Response,
@@ -184,6 +225,14 @@ export async function updateSquad(
       res.status(403).json({
         success: false,
         message: error.message,
+      });
+      return;
+    }
+    if (error instanceof DraftOwnershipConflictError) {
+      res.status(409).json({
+        success: false,
+        message: error.message,
+        conflicts: error.conflicts,
       });
       return;
     }
@@ -266,6 +315,76 @@ export async function getSquadValuation(
         success: false,
         message: error.message,
       });
+      return;
+    }
+    next(error);
+  }
+}
+
+/**
+ * GET /api/v1/squads/:id/rating?gameweekId=...
+ * Rate My Team breakdown (issue #604).
+ */
+export async function getTeamRating(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const rawGameweekId = req.query.gameweekId;
+    let gameweekId: number | undefined;
+    if (rawGameweekId !== undefined) {
+      const parsed = Number(rawGameweekId);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        res.status(400).json({ success: false, message: "gameweekId must be a positive integer" });
+        return;
+      }
+      gameweekId = parsed;
+    }
+
+    const rating = await teamRatingService.getSquadRating(req.params.id as string, gameweekId);
+    res.json({ success: true, data: rating });
+  } catch (error) {
+    if (error instanceof TeamRatingNotFoundError) {
+      res.status(404).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+}
+
+/**
+ * GET /api/v1/squads/:id/dgw-advisor?gameweekId=...
+ * Automated double gameweek captaincy and chip advisor (issue #605).
+ */
+export async function getDoubleGameweekAdvisor(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const rawGameweekId = req.query.gameweekId ?? req.params.gameweekId;
+    let gameweekId: number | undefined;
+    if (rawGameweekId !== undefined && rawGameweekId !== "") {
+      const parsed = Number(rawGameweekId);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        res.status(400).json({ success: false, message: "gameweekId must be a positive integer" });
+        return;
+      }
+      gameweekId = parsed;
+    }
+
+    const advice = await doubleGameweekAdvisorService.getAdvisorForSquad(
+      req.params.id as string,
+      gameweekId
+    );
+    res.json({ success: true, data: advice });
+  } catch (error) {
+    if (
+      error instanceof DoubleGameweekAdvisorNotFoundError ||
+      error instanceof DoubleGameweekAdvisorValidationError
+    ) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
       return;
     }
     next(error);
