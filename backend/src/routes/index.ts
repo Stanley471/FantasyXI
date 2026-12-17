@@ -13,8 +13,10 @@ import adminRoutes from "./admin.routes.js";
 import analyticsRoutes from "./analytics.routes.js";
 import leaderboardRoutes from "./leaderboard.routes.js";
 import financialRoutes from "./financial.routes.js";
+import managersRoutes from "./managers.routes.js";
 import fxOracleRoutes from "./fxOracle.routes.js";
 import sep8Routes from "./sep8.routes.js";
+import sep24Routes from "./sep24.routes.js";
 import webhookRoutes from "./webhook.routes.js";
 import notificationRoutes from "./notification.routes.js";
 import fixtureReschedulingRoutes from "../controllers/fixture-rescheduling.controller.js";
@@ -29,6 +31,7 @@ import { Permission } from "../types/index.js";
 import { fplDataFreshness } from "../middleware/fplDataFreshness.js";
 import financialMerkleRoutes from "./financialMerkle.routes.js";
 import privacyRoutes from "./privacy.routes.js";
+import draftLeagueRoutes from "./draftLeague.routes.js";
 
 /**
  * Main API v1 router.
@@ -51,7 +54,9 @@ apiV1Router.use("/sync", fplDataFreshness, syncRoutes);
 apiV1Router.use("/admin/sync", fplDataFreshness, syncRoutes);
 apiV1Router.use("/admin", adminRoutes);
 apiV1Router.use("/sep8", sep8Routes);
+apiV1Router.use("/sep24", sep24Routes);
 apiV1Router.use("/financial", financialRoutes);
+apiV1Router.use("/managers", managersRoutes);
 apiV1Router.use("/fx", fxOracleRoutes);
 // Public: latest proof-of-reserve roots and totals (no participant data)
 apiV1Router.get("/proof-of-reserve", getProofOfReserve);
@@ -78,6 +83,9 @@ apiV1Router.use("/teams", replicaReads, teamRoutes);
 apiV1Router.use("/gameweeks", replicaReads, gameweekRoutes);
 apiV1Router.use("/fixtures", replicaReads, fplDataFreshness, fixtureRoutes);
 apiV1Router.use("/squads", squadRoutes);
+// Draft ownership and waiver-pool routes are registered before the general
+// league router so they keep their own middleware and validation.
+apiV1Router.use("/leagues", draftLeagueRoutes);
 apiV1Router.use("/leagues", replicaReads, leagueRoutes);
 apiV1Router.use("/live", replicaReads, liveRoutes);
 // Historical analytics are aggregates of settled scores, so replica lag is harmless

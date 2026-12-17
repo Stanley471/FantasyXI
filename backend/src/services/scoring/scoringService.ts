@@ -5,6 +5,7 @@ import type {
   LeagueScoringConfig,
 } from "../../models/leagueScoringConfig.js";
 import { parseLeagueScoringConfig } from "../../models/leagueScoringConfig.js";
+import { resolveActiveChipEffect } from "../../models/leagueChipConfig.js";
 
 /**
  * Scoring and Fantasy Points Calculation Service.
@@ -39,6 +40,8 @@ export interface PlayerScoreDetail {
 
 export interface LineupScoreOptions {
   chip?: ChipType | null;
+  /** Chip runtime metadata (for example the revealed Mystery Chip effect) */
+  metadata?: unknown;
   /** Transfer point deduction for the gameweek (e.g. 4 per extra transfer) */
   transferCost?: number;
   scoringConfig?: LeagueScoringConfig;
@@ -302,7 +305,8 @@ export class ScoringService {
     details: PlayerScoreDetail[];
   } {
     const chip = options.chip ?? null;
-    const isBenchBoost = chip === ChipType.BENCH_BOOST;
+    const effectiveChip = resolveActiveChipEffect(chip, options.metadata);
+    const isBenchBoost = effectiveChip === ChipType.BENCH_BOOST;
     if (options.scoringConfig) {
       const scorer = this.getCompiledScorer(options.scoringConfig);
       const calculatedStats = new Map<number, PlayerGameweekScoringStats>();
@@ -318,6 +322,7 @@ export class ScoringService {
       }
       return this.calculateLineupScore(players, calculatedStats, {
         chip,
+        metadata: options.metadata,
         transferCost: options.transferCost,
       });
     }
@@ -383,7 +388,7 @@ export class ScoringService {
       activeCaptain = designatedCaptain;
     }
 
-    const captainMultiplier = chip === ChipType.TRIPLE_CAPTAIN ? 3 : 2;
+    const captainMultiplier = effectiveChip === ChipType.TRIPLE_CAPTAIN ? 3 : 2;
     if (activeCaptain) {
       activeCaptain.multiplier = captainMultiplier;
       activeCaptain.effectivePoints = activeCaptain.rawPoints * captainMultiplier;
@@ -414,9 +419,11 @@ export class ScoringService {
       (a, b) => a.positionOrder - b.positionOrder
     );
 
-    // Wildcard and Free Hit waive transfer point deductions
+    // Wildcard, Free Hit and Limitless Wildcard waive transfer point deductions
     const transferCost =
-      chip === ChipType.WILDCARD || chip === ChipType.FREE_HIT
+      effectiveChip === ChipType.WILDCARD ||
+      effectiveChip === ChipType.FREE_HIT ||
+      effectiveChip === ChipType.LIMITLESS_WILDCARD
         ? 0
         : options.transferCost ?? 0;
 
@@ -508,6 +515,7 @@ export class ScoringService {
 
     const result = ScoringService.calculateLineupScore(formattedPlayers, statsMap, {
       chip,
+      metadata: chipUsage?.metadata,
       transferCost: existingScore?.transferCost ?? 0,
     });
 
@@ -535,6 +543,54 @@ export class ScoringService {
         transferCost: result.transferCost,
       },
     });
+
+    // Persist the exact lineup snapshot so future Season Replay requests are
+    // independent of later transfers and formation changes.
+    const snapshotDelegate = (this.db as any).squadGameweekSnapshot;
+    if (snapshotDelegate?.upsert) {
+      const playersById = new Map<number, any>(
+        squad.players.map((selection: any) => [selection.playerId, selection.player])
+      );
+      const formationCounts = { GKP: 0, DEF: 0, MID: 0, FWD: 0 } as Record<string, number>;
+      for (const detail of result.details) {
+        const effectiveStarter = (detail.isStarter && !detail.subbedOut) || detail.subbedIn;
+        if (effectiveStarter) formationCounts[detail.position] = (formationCounts[detail.position] ?? 0) + 1;
+      }
+      const snapshotPlayers = result.details.map((detail) => {
+        const player = playersById.get(detail.playerId);
+        return {
+          playerId: detail.playerId,
+          fplId: player?.fplId ?? null,
+          displayName: player?.displayName ?? `Player ${detail.playerId}`,
+          position: detail.position,
+          teamId: player?.teamId ?? null,
+          isStarter: detail.isStarter,
+          isCaptain: detail.isCaptain,
+          isViceCaptain: detail.isViceCaptain,
+          positionOrder: detail.positionOrder,
+          multiplier: detail.multiplier,
+          minutesPlayed: detail.minutesPlayed,
+          rawPoints: detail.rawPoints,
+          effectivePoints: detail.effectivePoints,
+          subbedIn: detail.subbedIn,
+          subbedOut: detail.subbedOut,
+        };
+      });
+      const snapshotData = {
+        points: result.totalPoints,
+        benchPoints: result.benchPoints,
+        captainPoints: result.captainPoints,
+        transferCost: result.transferCost,
+        formation: `${formationCounts.DEF}-${formationCounts.MID}-${formationCounts.FWD}`,
+        players: snapshotPlayers,
+        capturedAt: new Date(),
+      };
+      await snapshotDelegate.upsert({
+        where: { squadId_gameweekId: { squadId, gameweekId } },
+        update: snapshotData,
+        create: { squadId, gameweekId, ...snapshotData },
+      });
+    }
 
     // Recalculate and update Squad.totalPoints
     const allScores = await this.db.squadGameweekScore.findMany({
@@ -623,7 +679,8 @@ export class ScoringService {
       positionOrder: player.positionOrder,
     }));
     const result = ScoringService.calculateLineupScore(players, statsMap, {
-      chip: chipUsage?.chipType ?? null,
+      chip: chipUsage && !chipUsage.cancelledAt ? chipUsage.chipType : null,
+      metadata: chipUsage?.metadata,
       transferCost: existingScore?.transferCost ?? 0,
       scoringConfig,
     });

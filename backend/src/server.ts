@@ -15,13 +15,14 @@ import { ApolloServer } from "@apollo/server";
 import { expressMiddleware } from "@as-integrations/express5";
 import DataLoader from "dataloader";
 import { prisma, getReadReplicaStatus, getSlowQueryCount } from "./config/db.js";
-import { closeRedisClient, getRedisClient } from "./config/redis.js";
+import { closeRedisClient, getRedisClient, warnIfRedisUnavailable } from "./config/redis.js";
 import { preferReplicaReads } from "./middleware/readConsistency.js";
 import { financialAuditLog } from "./services/audit/financialAuditLog.js";
 import { resolvers } from "./graphql/resolvers.js";
 import { typeDefs } from "./graphql/schema.js";
 import { createComplexityPlugin } from "./graphql/complexityPlugin.js";
 import { attachChatSocketServer } from "./realtime/chatSocketServer.js";
+import { attachDraftSocketServer, DRAFT_SOCKET_PATH } from "./realtime/draftSocketServer.js";
 import {
   attachNotificationSocketServer,
   NOTIFICATION_SOCKET_PATH,
@@ -46,8 +47,15 @@ import {
   type StellarStreamService,
 } from "./services/financial/stellarStreamService.js";
 import { createConnectionLeakDetector } from "./services/monitoring/connectionLeakDetector.js";
+import { GracefulShutdownManager } from "./services/monitoring/gracefulShutdown.js";
 import { startSessionStreamSubscriber, stopSessionStreamSubscriber } from "./services/auth/sessionStreamSync.js";
 import { outboxRelayWorker } from "./services/outbox/outboxRelayWorker.js";
+import { fplTrackingDaemon } from "./workers/fplTrackingDaemon.js";
+import { injuryAlertService } from "./services/notifications/injuryAlertService.js";
+import {
+  createStellarLedgerTelemetryExporter,
+  type StellarLedgerTelemetryExporter,
+} from "./services/financial/stellarLedgerTelemetryExporter.js";
 
 dotenv.config();
 
@@ -64,7 +72,33 @@ app.set("trust proxy", 1);
 // Middleware
 // ============================================================
 
+const shutdownManager = new GracefulShutdownManager({
+  drainTimeoutMs: Number(process.env.SHUTDOWN_DRAIN_TIMEOUT_MS || 10_000),
+  onCleanup: async () => {
+    partitionRotationWorker.stop();
+    sorobanEventIngestion?.stop();
+    stellarStream?.stop();
+    outboxRelayWorker.stop();
+    await stopJobQueue().catch(() => undefined);
+    await Promise.allSettled([
+      Promise.resolve(transactionCoordinator.stop()),
+      Promise.resolve(jwtKeyRotationService.stop()),
+      Promise.resolve(chatSocketServer?.close()),
+      Promise.resolve(notificationSocketServer?.close()),
+      Promise.resolve(financialAuditLog.close()),
+      Promise.resolve(liveSocketServer?.close()),
+      Promise.resolve(chatAdapter?.close()),
+      Promise.resolve(eventFanout.close()),
+      Promise.resolve(stopSessionStreamSubscriber()),
+      Promise.resolve(closeRedisClient()),
+      Promise.resolve(connectionLeakDetector?.stop()),
+    ]);
+  },
+  onExit: (code) => process.exit(code),
+});
+
 // Metrics collection middleware (must be early to capture all requests)
+app.use(shutdownManager.middleware());
 app.use(metricsMiddleware);
 
 app.use(
@@ -176,6 +210,22 @@ app.get(
   }
 );
 
+// Real-time Stellar ledger close time and base fee snapshot (issue #631)
+app.get(
+  "/api/health/stellar/ledger",
+  requireAuth,
+  requirePermission(Permission.SYSTEM_HEALTH_READ),
+  (_req: Request, res: Response) => {
+    const snapshot = stellarLedgerTelemetry?.getSnapshot() ?? null;
+    const healthy = snapshot?.healthy === true;
+    res.status(healthy ? 200 : 503).json({
+      success: healthy,
+      data: snapshot,
+      timestamp: new Date().toISOString(),
+    });
+  }
+);
+
 // ============================================================
 // Metrics Endpoint (Prometheus)
 // ============================================================
@@ -233,9 +283,12 @@ let sorobanEventIngestion: SorobanEventIngestionService | null = null;
 let stellarStream: StellarStreamService | null = null;
 let chatAdapter: Awaited<ReturnType<typeof initRedisChat>> = null;
 const connectionLeakDetector = createConnectionLeakDetector();
+let stellarLedgerTelemetry: StellarLedgerTelemetryExporter | null = null;
 
 async function startServer(): Promise<void> {
   connectionLeakDetector?.start();
+  // Issue #731: warn (never fail) when the optional Redis connection is unavailable
+  await warnIfRedisUnavailable();
   if (process.env.DATABASE_URL && process.env.PARTITION_ROTATION_ENABLED !== "false") {
     partitionRotationWorker.start();
   }
@@ -249,7 +302,19 @@ async function startServer(): Promise<void> {
     stellarStream = await createStellarStreamService();
     stellarStream?.start();
   }
+  // Real-time ledger close time and base fee exporter (issue #631)
+  if (
+    process.env.NODE_ENV !== "test" &&
+    process.env.STELLAR_LEDGER_TELEMETRY_ENABLED !== "false"
+  ) {
+    stellarLedgerTelemetry = createStellarLedgerTelemetryExporter();
+    stellarLedgerTelemetry.start();
+  }
   await eventFanout.start();
+  if (process.env.DATABASE_URL && process.env.FPL_TRACKING_ENABLED !== "false") {
+    injuryAlertService.start();
+    fplTrackingDaemon.start();
+  }
   chatAdapter = await initRedisChat();
   await apolloServer.start();
   app.use(
@@ -322,7 +387,9 @@ async function startServer(): Promise<void> {
   });
 
   // Real-time league chat and user notifications share the HTTP server's port
-  chatSocketServer = attachChatSocketServer(httpServer, { passthroughPaths: [NOTIFICATION_SOCKET_PATH, LIVE_SOCKET_PATH] });
+  shutdownManager.attachServer(httpServer);
+  chatSocketServer = attachChatSocketServer(httpServer, { passthroughPaths: [NOTIFICATION_SOCKET_PATH, LIVE_SOCKET_PATH, DRAFT_SOCKET_PATH] });
+  attachDraftSocketServer(httpServer);
   notificationSocketServer = attachNotificationSocketServer(httpServer);
   liveSocketServer = attachLiveSocketServer(httpServer);
   startTransactionCoordinator();
@@ -347,23 +414,8 @@ startServer().catch((error) => {
   process.exitCode = 1;
 });
 
-process.on("SIGTERM", () => {
-  partitionRotationWorker.stop();
-  sorobanEventIngestion?.stop();
-  stellarStream?.stop();
-  outboxRelayWorker.stop();
-  // Persist buffered financial audit entries before exiting
-  stopJobQueue()
-    .finally(() => transactionCoordinator.stop())
-    .finally(() => jwtKeyRotationService.stop())
-    .finally(() => chatSocketServer?.close())
-    .finally(() => notificationSocketServer?.close())
-    .finally(() => financialAuditLog.close())
-    .finally(() => liveSocketServer?.close())
-    .finally(() => chatAdapter?.close())
-    .finally(() => eventFanout.close())
-    .finally(() => stopSessionStreamSubscriber())
-    .finally(() => closeRedisClient())
-    .finally(() => connectionLeakDetector?.stop())
-    .finally(() => process.exit(0));
-});
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    void shutdownManager.shutdown(signal);
+  });
+}

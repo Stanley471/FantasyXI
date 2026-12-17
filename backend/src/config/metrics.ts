@@ -110,6 +110,59 @@ export const appVersion = new client.Gauge({
   labelNames: ["version", "environment"],
 });
 
+// ============================================================
+// Stellar Ledger Telemetry Metrics
+// ============================================================
+
+export const stellarLedgerCloseTimeSeconds = new client.Histogram({
+  name: "stellar_ledger_close_time_seconds",
+  help: "Elapsed time between consecutive Stellar ledgers in seconds",
+  labelNames: ["network"],
+  buckets: [3, 4, 4.5, 5, 5.5, 6, 7.5, 10, 15, 30, 60],
+});
+
+export const stellarLedgerBaseFeeStroops = new client.Gauge({
+  name: "stellar_ledger_base_fee_stroops",
+  help: "Base fee per operation for the latest Stellar ledger in stroops",
+  labelNames: ["network"],
+});
+
+export const stellarLedgerSequence = new client.Gauge({
+  name: "stellar_ledger_sequence",
+  help: "Latest Stellar ledger sequence observed by the telemetry exporter",
+  labelNames: ["network"],
+});
+
+export const stellarLedgerFeeP50Stroops = new client.Gauge({
+  name: "stellar_ledger_fee_p50_stroops",
+  help: "Median charged fee per operation for the latest Stellar ledger in stroops",
+  labelNames: ["network"],
+});
+
+export const stellarLedgerFeeP90Stroops = new client.Gauge({
+  name: "stellar_ledger_fee_p90_stroops",
+  help: "90th percentile charged fee per operation for the latest Stellar ledger in stroops",
+  labelNames: ["network"],
+});
+
+export const stellarLedgerCapacityUsage = new client.Gauge({
+  name: "stellar_ledger_capacity_usage",
+  help: "Fraction of Stellar ledger capacity used for the latest ledger",
+  labelNames: ["network"],
+});
+
+export const stellarLedgerTelemetryLastSuccess = new client.Gauge({
+  name: "stellar_ledger_telemetry_last_success_timestamp_seconds",
+  help: "Unix timestamp of the last successful Stellar ledger telemetry sample",
+  labelNames: ["network"],
+});
+
+export const stellarLedgerTelemetryErrorsTotal = new client.Counter({
+  name: "stellar_ledger_telemetry_errors_total",
+  help: "Total failed Stellar ledger telemetry samples",
+  labelNames: ["network", "reason"],
+});
+
 /**
  * Collect and return Prometheus formatted metrics.
  * Calls register.metrics() to format all registered metrics in text format.

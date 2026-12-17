@@ -16,6 +16,7 @@ import {
   IconMedal,
   IconPlus,
   IconClose,
+  IconTrendingUp,
 } from "@/components/ui/Icons";
 import { getFocusableElements, createFocusTrapHandler } from "@/lib/focusTrap";
 
@@ -49,6 +50,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
     { label: "Fixtures", href: "/fixtures", icon: IconCalendar },
     { label: "Players", href: "/players", icon: IconUsers },
     { label: "Analytics", href: "/analytics", icon: IconChart },
+    { label: "Escrow Yield", href: "/escrow/yield", icon: IconTrendingUp },
     { label: "Profile", href: "/profile", icon: IconUser },
   ];
 

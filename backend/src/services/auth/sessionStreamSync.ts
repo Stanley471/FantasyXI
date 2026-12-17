@@ -32,7 +32,7 @@
 
 import type { Redis as RedisClient } from "ioredis";
 import { getRedisClient } from "../../config/redis.js";
-import { l1Revoke, l1Set } from "./sessionL1Cache.js";
+import { l1Revoke, l1SetUnlessRevoked } from "./sessionL1Cache.js";
 
 // ─── Stream constants ────────────────────────────────────────────────────────
 
@@ -116,15 +116,27 @@ function parseStreamMessage(fields: string[]): SessionStreamEvent | null {
   for (let i = 0; i < fields.length; i += 2) {
     map[fields[i]] = fields[i + 1];
   }
-  if (!map.type || !map.sessionId || !map.userId || !map.expiresAt) return null;
+  if (!map.type || !map.sessionId || !map.expiresAt) return null;
+  if (
+    map.type !== "SESSION_CREATED" &&
+    map.type !== "SESSION_HEARTBEAT" &&
+    map.type !== "SESSION_REVOKED"
+  ) {
+    return null;
+  }
+  // Revocations may legitimately carry an empty userId (unknown session)
+  if (!map.userId && map.type !== "SESSION_REVOKED") return null;
   return {
     type: map.type as SessionEventType,
     sessionId: map.sessionId,
-    userId: map.userId,
+    userId: map.userId ?? "",
     expiresAt: Number(map.expiresAt),
     publishedAt: Number(map.publishedAt ?? 0),
   };
 }
+
+/** Exposed for tests. */
+export const _parseStreamMessage = parseStreamMessage;
 
 /**
  * Applies an inbound stream event to the local L1 cache.
@@ -139,7 +151,8 @@ export function applySessionEvent(event: SessionStreamEvent): void {
 
     case "SESSION_CREATED":
     case "SESSION_HEARTBEAT":
-      l1Set(event.sessionId, event.userId, new Date(event.expiresAt));
+      // Never resurrect a session that already has a revocation tombstone
+      l1SetUnlessRevoked(event.sessionId, event.userId, new Date(event.expiresAt));
       break;
   }
 }

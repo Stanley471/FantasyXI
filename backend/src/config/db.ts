@@ -13,6 +13,7 @@ import {
   createDatabaseMaintenanceMiddleware,
 } from "./dbHealthMonitor.js";
 import { slowQueryTelemetry } from "./slowQueryTelemetry.js";
+import { nPlusOneDetector } from "../services/monitoring/nPlusOneDetector.js";
 
 // Extend globalThis to hold our Prisma instance
 const globalForPrisma = globalThis as unknown as {
@@ -34,7 +35,10 @@ function createClient(connectionString: string): PrismaClient {
     ],
   });
 
-  prisma.$on("query", (event) => slowQueryTelemetry.observe(event));
+  prisma.$on("query", (event) => {
+    slowQueryTelemetry.observe(event);
+    nPlusOneDetector.observe(event);
+  });
   return prisma;
 }
 

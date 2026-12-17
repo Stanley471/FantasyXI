@@ -21,6 +21,11 @@ import {
   SOROBAN_TTL_EXTENSION_JOB_NAME,
 } from "../jobs/sorobanTtlExtension.js";
 import {
+  CHAMPION_TROPHY_MINT_CRON,
+  CHAMPION_TROPHY_MINT_JOB_NAME,
+  runChampionTrophyMintJob,
+} from "../jobs/championTrophyMint.js";
+import {
   executeFplSyncTask,
   FPL_SYNC_DLQ_NAME,
   FPL_SYNC_QUEUE_NAME,
@@ -99,6 +104,12 @@ export const JOB_DEFINITIONS: JobDefinition[] = [
     name: SOROBAN_TTL_EXTENSION_JOB_NAME,
     cron: SOROBAN_TTL_EXTENSION_CRON,
     handler: () => runSorobanTtlExtensionJob(),
+  },
+  // Champion Trophy SBT settlement minting and recovery (issues #618, #619)
+  {
+    name: CHAMPION_TROPHY_MINT_JOB_NAME,
+    cron: CHAMPION_TROPHY_MINT_CRON,
+    handler: () => runChampionTrophyMintJob(),
   },
 ];
 

@@ -72,6 +72,31 @@ enum ChipType {
   BENCH_BOOST
   FREE_HIT
   WILDCARD
+  MYSTERY_CHIP
+  LIMITLESS_WILDCARD
+}
+
+/// How a league's player market works.
+enum LeagueFormat {
+  CLASSIC
+  DRAFT
+}
+
+/// Private-league chip rule presets.
+enum ChipPreset {
+  STANDARD
+  MYSTERY
+  LIMITLESS
+  CUSTOM
+}
+
+/// Lifecycle of a draft-league waiver claim.
+enum WaiverClaimStatus {
+  PENDING
+  WON
+  LOST
+  CANCELLED
+  INVALID
 }
 
 /// Role-Based Access Control role assigned to a user account.
@@ -107,6 +132,19 @@ enum SorobanSubmissionStatus {
   SUCCESS
   FAILED
   DROPPED
+}
+
+/// Lifecycle of the automated Champion Trophy SBT mint for a settled league.
+/// PENDING: queued and waiting for a worker. SUBMITTED: transaction sent but
+/// not yet confirmed. CONFIRMED: trophy is live on Soroban. FAILED: retryable
+/// failure scheduled for nextAttemptAt. SKIPPED: terminal failure needing
+/// operator attention (for example a champion without a linked wallet).
+enum ChampionTrophyMintStatus {
+  PENDING
+  SUBMITTED
+  CONFIRMED
+  FAILED
+  SKIPPED
 }
 
 /// Lifecycle of a payout isolated in the dead-letter queue.
@@ -176,6 +214,7 @@ model User {
 
   // Relations
   wallet             Wallet?
+  sep24Sessions      Sep24Session[]
   squads             Squad[]
   createdLeagues     League[]            @relation("LeagueCreator")
   memberships        LeagueMember[]
@@ -200,6 +239,8 @@ model User {
   suspensionAppeals    SuspensionAppeal[]
   deadlineReminders    GameweekDeadlineReminder[]
   notifications        Notification[]
+  draftOwnerships      DraftPlayerOwnership[]
+  waiverClaims         WaiverClaim[]
 
   @@map("users")
 }
@@ -327,6 +368,10 @@ model Player {
   goalsScored              Int      @default(0) @map("goals_scored")
   assists                  Int      @default(0)
   cleanSheets              Int      @default(0) @map("clean_sheets")
+  influence                Decimal? @db.Decimal(8, 2)
+  creativity               Decimal? @db.Decimal(8, 2)
+  threat                   Decimal? @db.Decimal(8, 2)
+  ictIndex                 Decimal? @map("ict_index") @db.Decimal(8, 2)
   form                     Decimal? @db.Decimal(4, 1)
   status                   String?  @default("a")
   news                     String?
@@ -344,6 +389,9 @@ model Player {
   transfersOut  SquadTransfer[]       @relation("TransferOut")
   priceChanges  PlayerPriceChange[]
   statusHistory PlayerStatusHistory[]
+  draftOwnerships DraftPlayerOwnership[]
+  waiverAddClaims WaiverClaim[] @relation("WaiverAddPlayer")
+  waiverDropClaims WaiverClaim[] @relation("WaiverDropPlayer")
 
   @@map("players")
 }
@@ -370,10 +418,13 @@ model Gameweek {
   leaguesEnding   League[]              @relation("LeagueEndGW")
   chipUsages      SquadChipUsage[]
   chipCancellations SquadChipCancellation[]
+  squadSnapshots  SquadGameweekSnapshot[]
   leagueFixtures  LeagueFixture[]
   matchRatingHistory MatchRatingHistory[]
   deadlineReminders GameweekDeadlineReminder[]
   auditAnchor     GameweekAuditAnchor?
+  waiverClaims    WaiverClaim[]
+  waiverResolutions WaiverResolution[]
 
   @@index([deadline])
   @@map("gameweeks")
@@ -423,6 +474,10 @@ model PlayerGameweekStats {
   bps         Int     @default(0)
   bonus       Int     @default(0)
   totalPoints Int     @default(0) @map("total_points")
+  influence   Decimal? @db.Decimal(8, 2)
+  creativity  Decimal? @db.Decimal(8, 2)
+  threat      Decimal? @db.Decimal(8, 2)
+  ictIndex    Decimal? @map("ict_index") @db.Decimal(8, 2)
 
   // Relations
   player   Player   @relation(fields: [playerId], references: [id])
@@ -455,8 +510,12 @@ model Squad {
   memberships    LeagueMember[]
   chipUsages     SquadChipUsage[]
   chipCancellations SquadChipCancellation[]
+  gameweekSnapshots SquadGameweekSnapshot[]
   collusionFlagsAsA LeagueCollusionFlag[] @relation("FlagSquadA")
   collusionFlagsAsB LeagueCollusionFlag[] @relation("FlagSquadB")
+  draftOwnerships DraftPlayerOwnership[]
+  waiverClaims    WaiverClaim[]
+  waiverPriorities WaiverPriority[]
 
   @@map("squads")
 }
@@ -495,15 +554,24 @@ model League {
   prizePool       Decimal      @default(0) @map("prize_pool") @db.Decimal(10, 2)
   status          LeagueStatus @default(UPCOMING)
   scoringType     ScoringType  @default(CLASSIC) @map("scoring_type")
+  leagueFormat    LeagueFormat @default(CLASSIC) @map("league_format")
   scoringConfig   Json?        @map("scoring_config")
+  /// Private leagues can opt into custom chip rules (issue #601)
+  chipPreset      ChipPreset   @default(STANDARD) @map("chip_preset")
+  chipConfig      Json?        @map("chip_config")
+  /// Draft leagues use this budget for FAAB-style waiver bids (issue #600)
+  waiverBudget    Int          @default(100) @map("waiver_budget")
   payoutPreset    String       @default("standard") @map("payout_preset")
   payoutSplitsBps Int[]        @default([]) @map("payout_splits_bps")
+  motwPotBps      Int          @default(0) @map("motw_pot_bps")
   /// Private leagues are hidden from public search and joinable only via invitation
   isPrivate       Boolean      @default(false) @map("is_private")
   /// Private high-roller leagues: deposits must carry a zero-knowledge proof
   /// that the committed stake lies within [minBuyIn, maxBuyIn]
   minBuyIn        Decimal?     @map("min_buy_in") @db.Decimal(10, 2)
   maxBuyIn        Decimal?     @map("max_buy_in") @db.Decimal(10, 2)
+  squadBudget     Decimal?     @map("squad_budget") @db.Decimal(6, 1)
+  maxPlayersPerClub Int?       @map("max_players_per_club")
   startGameweekId Int          @map("start_gameweek_id")
   endGameweekId   Int          @map("end_gameweek_id")
   createdAt       DateTime     @default(now()) @map("created_at")
@@ -523,11 +591,44 @@ model League {
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
+  championTrophyMints ChampionTrophyMint[]
+  playoffBrackets PlayoffBracket[]
+  draftOwnerships DraftPlayerOwnership[]
+  waiverClaims    WaiverClaim[]
+  waiverPriorities WaiverPriority[]
+  waiverResolutions WaiverResolution[]
 
   @@index([status, isPrivate])
   @@index([entryFee])
   @@index([maxMembers])
   @@map("leagues")
+}
+
+/// Durable idempotency and audit record for Champion Trophy SBT mints (issue #619).
+model ChampionTrophyMint {
+  id             String                   @id @default(uuid())
+  leagueId       String                   @map("league_id")
+  season         String
+  championUserId String?                  @map("champion_user_id")
+  stellarAddress String?                  @map("stellar_address")
+  tokenId        String?                  @map("token_id")
+  metadataHash   String?                  @map("metadata_hash")
+  status         ChampionTrophyMintStatus @default(PENDING)
+  attempts       Int                      @default(0)
+  nextAttemptAt  DateTime                 @default(now()) @map("next_attempt_at")
+  lockedUntil    DateTime?                @map("locked_until")
+  txHash         String?                  @unique @map("tx_hash")
+  ledgerSeq      Int?                     @map("ledger_seq")
+  errorMessage   String?                  @map("error_message")
+  confirmedAt    DateTime?                @map("confirmed_at")
+  createdAt      DateTime                 @default(now()) @map("created_at")
+  updatedAt      DateTime                 @updatedAt @map("updated_at")
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, season])
+  @@index([status, nextAttemptAt])
+  @@map("champion_trophy_mints")
 }
 
 /// Scores calculated with a league's custom rule set, isolated from global squad scores.
@@ -695,6 +796,27 @@ model SquadGameweekScore {
   @@map("squad_gameweek_scores")
 }
 
+/// Immutable gameweek-by-gameweek lineup snapshot used by Season Replay.
+model SquadGameweekSnapshot {
+  id            Int      @id @default(autoincrement())
+  squadId       String   @map("squad_id")
+  gameweekId    Int      @map("gameweek_id")
+  points        Int      @default(0)
+  benchPoints   Int      @default(0) @map("bench_points")
+  captainPoints Int      @default(0) @map("captain_points")
+  transferCost  Int      @default(0) @map("transfer_cost")
+  formation     String?
+  players       Json
+  capturedAt    DateTime @default(now()) @map("captured_at")
+
+  squad    Squad    @relation(fields: [squadId], references: [id], onDelete: Cascade)
+  gameweek Gameweek @relation(fields: [gameweekId], references: [id])
+
+  @@unique([squadId, gameweekId])
+  @@index([squadId, capturedAt])
+  @@map("squad_gameweek_snapshots")
+}
+
 /// Audit record of a single transfer (one player out, one player in).
 model SquadTransfer {
   id          Int      @id @default(autoincrement())
@@ -749,6 +871,35 @@ model Transaction {
   @@map("transactions")
 }
 
+/// Persisted SEP-24 interactive anchor session and its latest polled status.
+model Sep24Session {
+  id                    String    @id @default(uuid())
+  userId                String    @map("user_id")
+  anchorTransactionId   String    @unique @map("anchor_transaction_id")
+  kind                  String
+  assetCode             String    @map("asset_code")
+  assetIssuer           String    @map("asset_issuer")
+  amount                Decimal   @db.Decimal(20, 7)
+  account               String
+  interactiveUrl        String    @map("interactive_url")
+  moreInfoUrl           String?   @map("more_info_url")
+  status                String    @default("incomplete")
+  stellarTransactionId  String?   @map("stellar_transaction_id")
+  externalTransactionId String?   @map("external_transaction_id")
+  message               String?
+  lastPolledAt          DateTime? @map("last_polled_at")
+  completedAt           DateTime? @map("completed_at")
+  expiresAt             DateTime  @map("expires_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status, expiresAt])
+  @@map("sep24_sessions")
+}
+
 /// Persists the exact signed envelope so a timeout can be reconciled and
 /// replayed idempotently without retaining the signing key.
 model SorobanTransactionSubmission {
@@ -801,6 +952,8 @@ model SquadChipUsage {
   usedAt         DateTime  @default(now()) @map("used_at")
   /// Free Hit only: the squad's lineup before the chip, restored after the gameweek
   previousLineup Json?     @map("previous_lineup")
+  /// Chip-specific runtime details (for example the revealed Mystery Chip effect)
+  metadata       Json?
   revertedAt     DateTime? @map("reverted_at")
   cancelledAt    DateTime? @map("cancelled_at")
 
@@ -841,6 +994,10 @@ model LeagueFixture {
   winnerMemberId String? @map("winner_member_id")
   /// How a knockout match was decided: score, goals_scored, goals_conceded, coin_toss or bye.
   tiebreakReason String? @map("tiebreak_reason")
+  /// Tournament stage for cup fixtures: GROUP or KNOCKOUT.
+  cupStage       String? @map("cup_stage")
+  /// Group label for group-stage cup fixtures, for example A, B or C.
+  cupGroup       String? @map("cup_group")
 
   // Relations
   league     League        @relation(fields: [leagueId], references: [id], onDelete: Cascade)
@@ -850,6 +1007,7 @@ model LeagueFixture {
 
   @@unique([leagueId, gameweekId, homeMemberId, isCup])
   @@index([leagueId, isCup, playoffRound])
+  @@index([leagueId, isCup, cupStage, playoffRound])
   @@map("league_fixtures")
 }
 
@@ -1013,6 +1171,8 @@ model SorobanContractEvent {
   id                       String   @id
   contractId               String   @map("contract_id")
   eventName                String   @map("event_name")
+  /// Event schema version; unversioned historical events default to 1
+  schemaVersion            Int      @default(1) @map("schema_version")
   /// LeagueDeposit, Settlement, Refund, FeeWithdrawal, Affiliate, Governance or Other
   category                 String
   /// Contract league ID (decimal string) for league-scoped events
@@ -1143,12 +1303,26 @@ model LeagueChatMessage {
   userId    String   @map("user_id")
   body      String   @db.VarChar(500)
   createdAt DateTime @default(now()) @map("created_at")
+  mentions  String[] @default([])
+  pinnedAt  DateTime? @map("pinned_at")
+  reactions LeagueChatReaction[]
 
   league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([leagueId, createdAt])
   @@map("league_chat_messages")
+}
+
+model LeagueChatReaction {
+  messageId String @map("message_id")
+  userId    String @map("user_id")
+  emoji     String @db.VarChar(16)
+
+  message LeagueChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId, emoji])
+  @@map("league_chat_reactions")
 }
 
 /// Dead-letter queue entry for a payout batch that failed on-chain.
@@ -1731,10 +1905,17 @@ model PlayoffBracket {
   leagueId         String   @map("league_id")
   format           Int      // 16, 32, 64, 128
   status           String   @default("CREATED") // CREATED, IN_PROGRESS, COMPLETED
+  stage            String   @default("KNOCKOUT") @map("stage") // GROUP_STAGE, KNOCKOUT, COMPLETED
   startGameweekId  Int      @map("start_gameweek_id")
   currentRound     Int      @default(1) @map("current_round")
   totalRounds      Int      @map("total_rounds")
   championMemberId String?  @map("champion_member_id")
+  groupCount       Int?     @map("group_count")
+  groupRounds      Int?     @map("group_rounds")
+  qualifiersPerGroup Int?   @map("qualifiers_per_group")
+  knockoutStartGameweekId Int? @map("knockout_start_gameweek_id")
+  knockoutSize     Int?     @map("knockout_size")
+  knockoutRounds   Int?     @map("knockout_rounds")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -1793,4 +1974,90 @@ model FplThrottleTelemetry {
 
   @@index([endpointKey, recordedAt(sort: Desc)])
   @@map("fpl_throttle_telemetry")
+}
+
+// ============================================================
+// DRAFT LEAGUES & WAIVER POOL (Issue #600)
+// ============================================================
+
+/// Exclusive ownership of a player inside one draft league.
+/// The unique (leagueId, playerId) constraint is the concurrency-safe source
+/// of truth that prevents two managers from ever owning the same player.
+model DraftPlayerOwnership {
+  id           String   @id @default(uuid())
+  leagueId     String   @map("league_id")
+  playerId     Int      @map("player_id")
+  squadId      String   @map("squad_id")
+  userId       String   @map("user_id")
+  roundDrafted Int      @default(1) @map("round_drafted")
+  pickNumber   Int      @default(0) @map("pick_number")
+  draftedAt    DateTime @default(now()) @map("drafted_at")
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  player Player @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  squad  Squad  @relation(fields: [squadId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, playerId])
+  @@index([leagueId, squadId])
+  @@index([leagueId, pickNumber])
+  @@map("draft_player_ownerships")
+}
+
+/// Rolling waiver priority for each squad in a draft league.
+model WaiverPriority {
+  id        String   @id @default(uuid())
+  leagueId  String   @map("league_id")
+  squadId   String   @map("squad_id")
+  priority  Int      @default(1)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  squad  Squad  @relation(fields: [squadId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, squadId])
+  @@index([leagueId, priority])
+  @@map("waiver_priorities")
+}
+
+/// A manager's claim on a free agent in a draft league's waiver pool.
+model WaiverClaim {
+  id               String            @id @default(uuid())
+  leagueId         String            @map("league_id")
+  squadId          String            @map("squad_id")
+  userId           String            @map("user_id")
+  gameweekId       Int               @map("gameweek_id")
+  playerToAddId    Int               @map("player_to_add_id")
+  playerToDropId   Int?              @map("player_to_drop_id")
+  bidAmount        Int               @default(0) @map("bid_amount")
+  priority         Int               @default(1)
+  status           WaiverClaimStatus @default(PENDING)
+  resolutionReason String?           @map("resolution_reason")
+  submittedAt      DateTime          @default(now()) @map("submitted_at")
+  resolvedAt       DateTime?         @map("resolved_at")
+
+  league       League   @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  squad        Squad    @relation(fields: [squadId], references: [id], onDelete: Cascade)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  gameweek     Gameweek @relation(fields: [gameweekId], references: [id], onDelete: Cascade)
+  playerToAdd  Player   @relation("WaiverAddPlayer", fields: [playerToAddId], references: [id], onDelete: Restrict)
+  playerToDrop Player?  @relation("WaiverDropPlayer", fields: [playerToDropId], references: [id], onDelete: Restrict)
+
+  @@unique([leagueId, gameweekId, squadId, playerToAddId])
+  @@index([leagueId, gameweekId, status])
+  @@map("waiver_claims")
+}
+
+/// Idempotency marker for a resolved waiver window.
+model WaiverResolution {
+  id         String   @id @default(uuid())
+  leagueId   String   @map("league_id")
+  gameweekId Int      @map("gameweek_id")
+  resolvedAt DateTime @default(now()) @map("resolved_at")
+
+  league   League   @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  gameweek Gameweek @relation(fields: [gameweekId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, gameweekId])
+  @@map("waiver_resolutions")
 }
