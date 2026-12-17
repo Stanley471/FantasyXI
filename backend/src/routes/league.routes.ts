@@ -13,6 +13,7 @@ import {
   joinLeague,
   getLeagueMembers,
   getLeagueStandings,
+  getLeagueFormTable,
   getH2HStandings,
   cancelLeague,
   streamLeagueLive,
@@ -62,6 +63,9 @@ router.get("/:id/members", optionalAuth, getLeagueMembers);
 
 // GET /api/v1/leagues/:id/standings (Public: view league standings; optionalAuth, issue #511)
 router.get("/:id/standings", optionalAuth, getLeagueStandings);
+
+// GET /api/v1/leagues/:id/form-table?window=5 (Public: rolling form over completed weeks)
+router.get("/:id/form-table", optionalAuth, getLeagueFormTable);
 
 // GET /api/v1/leagues/:id/live (Public: stream live standings and matchday events; optionalAuth, issue #511)
 router.get("/:id/live", optionalAuth, streamLeagueLive);

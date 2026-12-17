@@ -11,6 +11,7 @@ import {
 import { liveService } from "../services/live/liveService.js";
 import type { PrivacyViewer } from "../services/privacy/displayName.js";
 import { enqueueLeagueInviteEmail } from "../queues/jobQueue.js";
+import type { LeagueFormTableWindow } from "../types/index.js";
 
 /**
  * Viewer identity for name masking (issue #511): id + role, so the owner
@@ -127,7 +128,16 @@ export async function getLeagueById(
 ): Promise<void> {
   try {
     const { id } = req.params;
-    const league = await leagueService.getLeagueById(id as string, viewerOf(req));
+    const leagueId = id as string;
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (!uuidPattern.test(leagueId)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid league ID: expected a UUID",
+      });
+      return;
+    }
+    const league = await leagueService.getLeagueById(leagueId, viewerOf(req));
 
     res.json({
       success: true,
@@ -272,6 +282,44 @@ export async function getLeagueStandings(
       });
       return;
     }
+    next(error);
+  }
+}
+
+/**
+ * GET /api/v1/leagues/:id/form-table?window=5
+ * Returns a rolling form table over the last 3, 5, or 10 completed gameweeks.
+ */
+export async function getLeagueFormTable(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const { id } = req.params;
+    const rawWindow = req.query.window;
+    let window: LeagueFormTableWindow | undefined;
+    if (rawWindow !== undefined) {
+      if (typeof rawWindow !== "string" || !/^\d+$/.test(rawWindow)) {
+        res.status(400).json({ success: false, message: "window must be 3, 5, or 10 gameweeks" });
+        return;
+      }
+      const parsedWindow = Number(rawWindow);
+      if (![3, 5, 10].includes(parsedWindow)) {
+        res.status(400).json({ success: false, message: "window must be 3, 5, or 10 gameweeks" });
+        return;
+      }
+      window = parsedWindow as LeagueFormTableWindow;
+    }
+
+    const formTable = await leagueService.getLeagueFormTable(
+      id as string,
+      window,
+      viewerOf(req)
+    );
+    res.json({ success: true, data: formTable });
+  } catch (error) {
+    if (sendLeagueError(error, res)) return;
     next(error);
   }
 }
