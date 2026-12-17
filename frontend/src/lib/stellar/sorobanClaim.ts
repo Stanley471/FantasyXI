@@ -5,6 +5,7 @@ import {
   Networks,
   rpc,
   TransactionBuilder,
+  xdr,
 } from "@stellar/stellar-sdk";
 import type { SimulationServer } from "./sorobanDeposit";
 
@@ -34,6 +35,16 @@ export interface ClaimPrizeResult {
   ledger: number;
 }
 
+export interface ClaimPrizesParams extends Omit<ClaimPrizeParams, "leagueId"> {
+  leagueIds: Array<number | string>;
+}
+
+export interface BatchClaimPrizeResult extends ClaimPrizeResult {
+  claimedCount: number;
+}
+
+export const MAX_BATCH_CLAIM_LEAGUES = 50;
+
 const DEFAULT_SOROBAN_RPC =
   process.env.NEXT_PUBLIC_STELLAR_SOROBAN_RPC_URL ||
   "https://soroban-testnet.stellar.org";
@@ -55,6 +66,10 @@ export function mapClaimError(errMsg: string): string {
         return "Unauthorized: caller address does not match winner account.";
       case 14:
         return "Claim operations are temporarily halted while the escrow contract is paused.";
+      case 46:
+        return "At least one league ID is required for a batch claim.";
+      case 44:
+        return `The batch claim request is invalid. League IDs must be unique and include at most ${MAX_BATCH_CLAIM_LEAGUES} leagues.`;
       default:
         return `Escrow contract rejected claim (Error #${code}).`;
     }
@@ -73,7 +88,7 @@ export function parseContractLeagueId(leagueId: number | string): bigint {
   }
   const numericLeagueId =
     typeof leagueId === "string" ? parseInt(leagueId, 10) : leagueId;
-  if (isNaN(numericLeagueId) || numericLeagueId < 0) {
+  if (isNaN(numericLeagueId) || !Number.isInteger(numericLeagueId) || numericLeagueId < 0) {
     throw new Error(`Invalid league ID for escrow: ${leagueId}`);
   }
   return BigInt(numericLeagueId);
@@ -85,9 +100,50 @@ export function parseContractLeagueId(leagueId: number | string): bigint {
 export async function claimPrizeFromSorobanEscrow(
   params: ClaimPrizeParams
 ): Promise<ClaimPrizeResult> {
+  const contractLeagueId = parseContractLeagueId(params.leagueId);
+  return executeClaim(params, "claim_prize", [
+    new Address(params.winnerPublicKey).toScVal(),
+    nativeToScVal(contractLeagueId, { type: "u64" }),
+  ]);
+}
+
+/**
+ * Builds, prepares, signs through wallet, submits, and confirms a Soroban
+ * claim_prizes transaction that claims multiple settled leagues at once.
+ */
+export async function claimPrizesFromSorobanEscrow(
+  params: ClaimPrizesParams
+): Promise<BatchClaimPrizeResult> {
+  if (!params.leagueIds || params.leagueIds.length === 0) {
+    throw new Error("At least one league ID is required for a batch claim.");
+  }
+  if (params.leagueIds.length > MAX_BATCH_CLAIM_LEAGUES) {
+    throw new Error(`A batch claim can include at most ${MAX_BATCH_CLAIM_LEAGUES} leagues.`);
+  }
+
+  const contractLeagueIds = params.leagueIds.map((leagueId) =>
+    parseContractLeagueId(leagueId)
+  );
+  if (new Set(contractLeagueIds.map((id) => id.toString())).size !== contractLeagueIds.length) {
+    throw new Error("Each league ID may only appear once in a batch claim.");
+  }
+
+  const result = await executeClaim(params, "claim_prizes", [
+    new Address(params.winnerPublicKey).toScVal(),
+    xdr.ScVal.scvVec(
+      contractLeagueIds.map((leagueId) => nativeToScVal(leagueId, { type: "u64" }))
+    ),
+  ]);
+  return { ...result, claimedCount: contractLeagueIds.length };
+}
+
+async function executeClaim(
+  params: Omit<ClaimPrizeParams, "leagueId">,
+  contractMethod: string,
+  contractArgs: xdr.ScVal[]
+): Promise<ClaimPrizeResult> {
   const {
     escrowContractId,
-    leagueId,
     winnerPublicKey,
     rpcUrl = DEFAULT_SOROBAN_RPC,
     networkPassphrase = DEFAULT_NETWORK_PASSPHRASE,
@@ -118,13 +174,7 @@ export async function claimPrizeFromSorobanEscrow(
 
   onProgress?.("Building contract invocation...");
   const contract = new Contract(escrowContractId);
-  const contractLeagueId = parseContractLeagueId(leagueId);
-
-  const claimOp = contract.call(
-    "claim_prize",
-    new Address(winnerPublicKey).toScVal(),
-    nativeToScVal(contractLeagueId, { type: "u64" })
-  );
+  const claimOp = contract.call(contractMethod, ...contractArgs);
 
   const tx = new TransactionBuilder(account, {
     fee: "100000",

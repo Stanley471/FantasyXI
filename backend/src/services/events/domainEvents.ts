@@ -7,6 +7,7 @@ export const GAMEWEEK_UPDATED_EVENT = "gameweek.updated";
 export const USER_SIGNED_UP_EVENT = "user.signed_up";
 export const SECURITY_TAMPER_DETECTED_EVENT = "SECURITY_TAMPER_DETECTED";
 export const CAPTAIN_INJURY_ALERT_EVENT = "captain.injury_alert";
+export const PLAYER_INJURY_ALERT_EVENT = "player.injury_alert";
 
 /** Published once a gameweek's live FPL data has been synced and is ready to settle. */
 export interface GameweekUpdatedPayload {
@@ -43,3 +44,6 @@ export interface CaptainInjuryAlertPayload {
   gameweekName?: string;
   deadline?: Date | string;
 }
+
+/** Published for every detected injury/doubtful/suspension transition for WebSocket fan-out. */
+export type PlayerInjuryAlertPayload = CaptainInjuryAlertPayload;

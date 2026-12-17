@@ -9,6 +9,7 @@ import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import {
   applySessionEvent,
+  _parseStreamMessage,
   type SessionStreamEvent,
 } from "../services/auth/sessionStreamSync.js";
 import { l1Get, l1Clear } from "../services/auth/sessionL1Cache.js";
@@ -98,3 +99,71 @@ describe("Session Stream Sync — event application (Issue #439)", () => {
     assert.equal(l1Get("sid-then-revoked")?.valid, false);
   });
 });
+
+describe("Session Stream Sync — ordering and parsing (Issue #439)", () => {
+  beforeEach(() => {
+    l1Clear();
+  });
+
+  it("a late SESSION_HEARTBEAT does not resurrect a revoked session", () => {
+    applySessionEvent({
+      type: "SESSION_REVOKED",
+      sessionId: "sid-late",
+      userId: "user-5",
+      expiresAt: Date.now() + 60_000,
+      publishedAt: Date.now(),
+    });
+    applySessionEvent({
+      type: "SESSION_HEARTBEAT",
+      sessionId: "sid-late",
+      userId: "user-5",
+      expiresAt: Date.now() + 120_000,
+      publishedAt: Date.now() - 10,
+    });
+    assert.equal(l1Get("sid-late")?.valid, false);
+  });
+
+  it("a late SESSION_CREATED does not resurrect a revoked session", () => {
+    applySessionEvent({
+      type: "SESSION_REVOKED",
+      sessionId: "sid-late-2",
+      userId: "user-6",
+      expiresAt: Date.now() + 60_000,
+      publishedAt: Date.now(),
+    });
+    applySessionEvent({
+      type: "SESSION_CREATED",
+      sessionId: "sid-late-2",
+      userId: "user-6",
+      expiresAt: Date.now() + 60_000,
+      publishedAt: Date.now() - 10,
+    });
+    assert.equal(l1Get("sid-late-2")?.valid, false);
+  });
+
+  it("parses a well-formed stream message", () => {
+    const event = _parseStreamMessage([
+      "type", "SESSION_REVOKED",
+      "sessionId", "s1",
+      "userId", "",
+      "expiresAt", "123",
+      "publishedAt", "100",
+    ]);
+    assert.ok(event);
+    assert.equal(event.type, "SESSION_REVOKED");
+    assert.equal(event.userId, "");
+  });
+
+  it("rejects unknown event types and incomplete messages", () => {
+    assert.equal(
+      _parseStreamMessage(["type", "BOGUS", "sessionId", "s1", "userId", "u", "expiresAt", "1"]),
+      null,
+    );
+    assert.equal(
+      _parseStreamMessage(["type", "SESSION_CREATED", "sessionId", "s1", "userId", "", "expiresAt", "1"]),
+      null,
+    );
+    assert.equal(_parseStreamMessage(["type", "SESSION_CREATED"]), null);
+  });
+});
+
