@@ -22,6 +22,8 @@ import {
   previewLeagueInvitation,
   acceptLeagueInvitation,
   inviteLeagueMemberByEmail,
+  getLeagueChipPolicy,
+  updateLeagueChipPreset,
 } from "../controllers/league.controller.js";
 import { requireAuth, requirePermission, optionalAuth, requireRole } from "../middleware/authMiddleware.js";
 import { Permission, UserRole } from "../types/index.js";
@@ -52,6 +54,25 @@ router.post(
 
 // GET /api/v1/leagues/:id (Public: view league details; invite code only for creator)
 router.get("/:id", optionalAuth, getLeagueById);
+
+// Private league chip presets (issue #601)
+router.get("/:id/chip-policy", primaryReads, optionalAuth, getLeagueChipPolicy);
+router.patch(
+  "/:id/chip-preset",
+  requireAuth,
+  authenticatedRateLimiter,
+  mutationRateLimiter,
+  requirePermission(Permission.LEAGUE_MANAGE_OWN),
+  updateLeagueChipPreset
+);
+router.put(
+  "/:id/chip-preset",
+  requireAuth,
+  authenticatedRateLimiter,
+  mutationRateLimiter,
+  requirePermission(Permission.LEAGUE_MANAGE_OWN),
+  updateLeagueChipPreset
+);
 
 // POST /api/v1/leagues/:id/join (Protected: member identity derived from token)
 router.post("/:id/join", requireAuth, authenticatedRateLimiter, mutationRateLimiter, requirePermission(Permission.LEAGUE_JOIN), joinLeague);

@@ -57,6 +57,20 @@ export enum ChipType {
   BENCH_BOOST = "BENCH_BOOST",
   FREE_HIT = "FREE_HIT",
   WILDCARD = "WILDCARD",
+  MYSTERY_CHIP = "MYSTERY_CHIP",
+  LIMITLESS_WILDCARD = "LIMITLESS_WILDCARD",
+}
+
+export enum ChipPreset {
+  STANDARD = "STANDARD",
+  MYSTERY = "MYSTERY",
+  LIMITLESS = "LIMITLESS",
+  CUSTOM = "CUSTOM",
+}
+
+export enum LeagueFormat {
+  CLASSIC = "CLASSIC",
+  DRAFT = "DRAFT",
 }
 
 // ============================================================
@@ -214,6 +228,94 @@ export interface SquadChipUsage {
   season: string;
   usedAt: string;
   revertedAt?: string | null;
+  cancelledAt?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface TeamRatingCategory {
+  key: string;
+  label: string;
+  score: number;
+  weight: number;
+  insight: string;
+}
+
+export interface TeamRatingResult {
+  squadId: string;
+  gameweekId: number | null;
+  overall: number;
+  overallScore: number;
+  grade: "A+" | "A" | "B+" | "B" | "C+" | "C" | "D" | "F";
+  summary: string;
+  breakdown: {
+    goalkeeper: TeamRatingCategory;
+    defence: TeamRatingCategory;
+    midfield: TeamRatingCategory;
+    attack: TeamRatingCategory;
+    bench: TeamRatingCategory;
+    fixtures: TeamRatingCategory;
+    captaincy: TeamRatingCategory;
+    value: TeamRatingCategory;
+  };
+  strengths: string[];
+  weaknesses: string[];
+  recommendations: string[];
+  confidence: number;
+  squadSize: number;
+  totalValue: number;
+  averageFixtureDifficulty: number | null;
+  captainId: number | null;
+  viceCaptainId: number | null;
+}
+
+export interface DoubleGameweekCaptainCandidate {
+  playerId: number;
+  displayName: string;
+  position: Position;
+  teamShortName: string;
+  fixturesCount: number;
+  fixtureSummary: string[];
+  projectedPoints: number;
+  isDoubleGameweek: boolean;
+  score: number;
+  reasons: string[];
+}
+
+export interface DoubleGameweekChipOption {
+  chipType: ChipType;
+  label: string;
+  projectedGain: number;
+  confidence: number;
+  available: boolean;
+  reasons: string[];
+}
+
+export interface DoubleGameweekAdvisorResult {
+  squadId: string;
+  gameweekId: number;
+  gameweekName: string;
+  hasDoubleGameweek: boolean;
+  doubleGameweekTeams: Array<{
+    teamId: number;
+    teamShortName: string;
+    fixtureCount: number;
+    opponentShortNames: string[];
+    averageFdr: number;
+  }>;
+  captainRecommendation: DoubleGameweekCaptainCandidate | null;
+  viceCaptainRecommendation: DoubleGameweekCaptainCandidate | null;
+  captainCandidates: DoubleGameweekCaptainCandidate[];
+  chipRecommendation: {
+    chipType: ChipType | null;
+    label: string;
+    projectedGain: number;
+    confidence: number;
+    reasons: string[];
+    alternatives: DoubleGameweekChipOption[];
+  };
+  confidence: number;
+  warnings: string[];
+  generatedAt: string;
 }
 
 export interface League {

@@ -29,6 +29,7 @@ import { Permission } from "../types/index.js";
 import { fplDataFreshness } from "../middleware/fplDataFreshness.js";
 import financialMerkleRoutes from "./financialMerkle.routes.js";
 import privacyRoutes from "./privacy.routes.js";
+import draftLeagueRoutes from "./draftLeague.routes.js";
 
 /**
  * Main API v1 router.
@@ -78,6 +79,9 @@ apiV1Router.use("/teams", replicaReads, teamRoutes);
 apiV1Router.use("/gameweeks", replicaReads, gameweekRoutes);
 apiV1Router.use("/fixtures", replicaReads, fplDataFreshness, fixtureRoutes);
 apiV1Router.use("/squads", squadRoutes);
+// Draft ownership and waiver-pool routes are registered before the general
+// league router so they keep their own middleware and validation.
+apiV1Router.use("/leagues", draftLeagueRoutes);
 apiV1Router.use("/leagues", replicaReads, leagueRoutes);
 apiV1Router.use("/live", replicaReads, liveRoutes);
 // Historical analytics are aggregates of settled scores, so replica lag is harmless

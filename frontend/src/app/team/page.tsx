@@ -13,6 +13,8 @@ import {
 } from "@/lib/transferJournalSync";
 import type { MergeResolutionMap } from "@/lib/mergeResolver";
 import { TransferConflictModal } from "@/components/team/TransferConflictModal";
+import { RateMyTeamModal } from "@/components/team/RateMyTeamModal";
+import { DoubleGameweekAdvisorModal } from "@/components/team/DoubleGameweekAdvisorModal";
 import {
   enqueueSquadMutation,
   getQueuedMutations,
@@ -44,6 +46,8 @@ import {
   IconCheck,
   IconAlertCircle,
   IconSwap,
+  IconChart,
+  IconCrown,
 } from "@/components/ui/Icons";
 import { Button } from "@/components/ui/Button";
 import { PositionBadge } from "@/components/ui/Badge";
@@ -183,6 +187,8 @@ export default function TeamPage() {
   const [isDeadlinePassed, setIsDeadlinePassed] = useState(false);
   const [chipUsages, setChipUsages] = useState<SquadChipUsage[]>([]);
   const [isActivatingChip, setIsActivatingChip] = useState<boolean>(false);
+  const [isRateMyTeamOpen, setIsRateMyTeamOpen] = useState(false);
+  const [isDgwAdvisorOpen, setIsDgwAdvisorOpen] = useState(false);
 
   // Load existing squad
   useEffect(() => {
@@ -874,6 +880,29 @@ export default function TeamPage() {
                 </button>
               </div>
             )}
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsRateMyTeamOpen(true)}
+                disabled={!squadId}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-indigo-800 transition-all hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                data-testid="rate-my-team-button"
+              >
+                <IconChart className="h-3.5 w-3.5" />
+                Rate My Team
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDgwAdvisorOpen(true)}
+                disabled={!squadId}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-amber-800 transition-all hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                data-testid="dgw-advisor-button"
+              >
+                <IconCrown className="h-3.5 w-3.5" />
+                DGW Advisor
+              </button>
+            </div>
           </div>
         </div>
 
@@ -951,6 +980,20 @@ export default function TeamPage() {
           squadName={squadName}
           onResolve={handleResolveTransferConflicts}
           onCancel={() => setTransferConflict(null)}
+        />
+
+        <RateMyTeamModal
+          isOpen={isRateMyTeamOpen}
+          squadId={squadId}
+          gameweekId={currentGameweek?.id ?? null}
+          onClose={() => setIsRateMyTeamOpen(false)}
+        />
+
+        <DoubleGameweekAdvisorModal
+          isOpen={isDgwAdvisorOpen}
+          squadId={squadId}
+          gameweekId={currentGameweek?.id ?? null}
+          onClose={() => setIsDgwAdvisorOpen(false)}
         />
 
         {/* Offline mode: read-only view of the squad saved on this device */}

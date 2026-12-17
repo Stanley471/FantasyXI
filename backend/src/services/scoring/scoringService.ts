@@ -5,6 +5,7 @@ import type {
   LeagueScoringConfig,
 } from "../../models/leagueScoringConfig.js";
 import { parseLeagueScoringConfig } from "../../models/leagueScoringConfig.js";
+import { resolveActiveChipEffect } from "../../models/leagueChipConfig.js";
 
 /**
  * Scoring and Fantasy Points Calculation Service.
@@ -39,6 +40,8 @@ export interface PlayerScoreDetail {
 
 export interface LineupScoreOptions {
   chip?: ChipType | null;
+  /** Chip runtime metadata (for example the revealed Mystery Chip effect) */
+  metadata?: unknown;
   /** Transfer point deduction for the gameweek (e.g. 4 per extra transfer) */
   transferCost?: number;
   scoringConfig?: LeagueScoringConfig;
@@ -302,7 +305,8 @@ export class ScoringService {
     details: PlayerScoreDetail[];
   } {
     const chip = options.chip ?? null;
-    const isBenchBoost = chip === ChipType.BENCH_BOOST;
+    const effectiveChip = resolveActiveChipEffect(chip, options.metadata);
+    const isBenchBoost = effectiveChip === ChipType.BENCH_BOOST;
     if (options.scoringConfig) {
       const scorer = this.getCompiledScorer(options.scoringConfig);
       const calculatedStats = new Map<number, PlayerGameweekScoringStats>();
@@ -318,6 +322,7 @@ export class ScoringService {
       }
       return this.calculateLineupScore(players, calculatedStats, {
         chip,
+        metadata: options.metadata,
         transferCost: options.transferCost,
       });
     }
@@ -383,7 +388,7 @@ export class ScoringService {
       activeCaptain = designatedCaptain;
     }
 
-    const captainMultiplier = chip === ChipType.TRIPLE_CAPTAIN ? 3 : 2;
+    const captainMultiplier = effectiveChip === ChipType.TRIPLE_CAPTAIN ? 3 : 2;
     if (activeCaptain) {
       activeCaptain.multiplier = captainMultiplier;
       activeCaptain.effectivePoints = activeCaptain.rawPoints * captainMultiplier;
@@ -414,9 +419,11 @@ export class ScoringService {
       (a, b) => a.positionOrder - b.positionOrder
     );
 
-    // Wildcard and Free Hit waive transfer point deductions
+    // Wildcard, Free Hit and Limitless Wildcard waive transfer point deductions
     const transferCost =
-      chip === ChipType.WILDCARD || chip === ChipType.FREE_HIT
+      effectiveChip === ChipType.WILDCARD ||
+      effectiveChip === ChipType.FREE_HIT ||
+      effectiveChip === ChipType.LIMITLESS_WILDCARD
         ? 0
         : options.transferCost ?? 0;
 
@@ -508,6 +515,7 @@ export class ScoringService {
 
     const result = ScoringService.calculateLineupScore(formattedPlayers, statsMap, {
       chip,
+      metadata: chipUsage?.metadata,
       transferCost: existingScore?.transferCost ?? 0,
     });
 
@@ -623,7 +631,8 @@ export class ScoringService {
       positionOrder: player.positionOrder,
     }));
     const result = ScoringService.calculateLineupScore(players, statsMap, {
-      chip: chipUsage?.chipType ?? null,
+      chip: chipUsage && !chipUsage.cancelledAt ? chipUsage.chipType : null,
+      metadata: chipUsage?.metadata,
       transferCost: existingScore?.transferCost ?? 0,
       scoringConfig,
     });

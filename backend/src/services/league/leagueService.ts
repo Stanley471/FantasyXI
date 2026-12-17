@@ -7,6 +7,8 @@ import {
   PaymentStatus,
   Position,
   ScoringType,
+  ChipPreset,
+  LeagueFormat,
   LeagueTierMovement,
   CreateLeagueInput,
   CreateLeagueTierGroupInput,
@@ -15,6 +17,7 @@ import {
   H2HStandingsEntry,
   LeagueSearchFilters,
   LeagueSortField,
+  UpdateLeagueChipPresetInput,
 } from "../../types/index.js";
 import { PrizeService } from "./prizeService.js";
 import { ScoringService } from "../scoring/scoringService.js";
@@ -32,6 +35,10 @@ import {
   resolveLeagueScoringConfig,
 } from "../../models/leagueScoringConfig.js";
 import type { LeagueScoringConfig } from "../../models/leagueScoringConfig.js";
+import {
+  resolveLeagueChipConfig,
+  serializeLeagueChipConfig,
+} from "../../models/leagueChipConfig.js";
 import { sanitizePlainText } from "../../lib/sanitizeText.js";
 
 function scoringConfigToJson(config: LeagueScoringConfig): Prisma.InputJsonObject {
@@ -523,6 +530,31 @@ export class LeagueService {
       throw new LeagueValidationError("isPrivate must be a boolean");
     }
 
+    const leagueFormat = input.leagueFormat ?? LeagueFormat.CLASSIC;
+    if (!Object.values(LeagueFormat).includes(leagueFormat)) {
+      throw new LeagueValidationError(`Invalid league format: ${leagueFormat}`);
+    }
+
+    let chipPolicy;
+    try {
+      chipPolicy = resolveLeagueChipConfig({
+        isPrivate: input.isPrivate === true,
+        preset: input.chipPreset ?? ChipPreset.STANDARD,
+        config: input.chipConfig,
+      });
+    } catch (error) {
+      throw new LeagueValidationError(
+        error instanceof Error ? error.message : "Invalid chip preset configuration"
+      );
+    }
+
+    if (
+      input.waiverBudget !== undefined &&
+      (!Number.isInteger(input.waiverBudget) || input.waiverBudget < 0)
+    ) {
+      throw new LeagueValidationError("waiverBudget must be a non-negative integer");
+    }
+
     const hasBuyInRange = input.minBuyIn !== undefined || input.maxBuyIn !== undefined;
     if (hasBuyInRange) {
       const { minBuyIn, maxBuyIn } = input;
@@ -635,6 +667,10 @@ export class LeagueService {
           prizePool: prizeCalc.prizePool,
           status: LeagueStatus.UPCOMING,
           scoringType,
+          leagueFormat,
+          chipPreset: chipPolicy.preset,
+          chipConfig: serializeLeagueChipConfig(chipPolicy),
+          waiverBudget: input.waiverBudget ?? 100,
           ...(scoringConfig
             ? { scoringConfig: scoringConfigToJson(scoringConfig) }
             : {}),
@@ -673,6 +709,66 @@ export class LeagueService {
         },
       });
     });
+  }
+
+  /** Updates a private league's chip preset before the league starts. */
+  public async updateChipPreset(
+    leagueId: string,
+    userId: string,
+    input: UpdateLeagueChipPresetInput
+  ) {
+    const league = await this.db.league.findUnique({ where: { id: leagueId } });
+    if (!league) {
+      throw new LeagueNotFoundError(leagueId);
+    }
+    if (league.creatorId !== userId) {
+      throw new LeagueForbiddenError("Only the league creator can change chip presets");
+    }
+    if (league.status !== LeagueStatus.UPCOMING) {
+      throw new LeagueValidationError("Chip presets can only be changed before the league starts");
+    }
+
+    let policy;
+    try {
+      policy = resolveLeagueChipConfig({
+        isPrivate: league.isPrivate,
+        preset: input.chipPreset,
+        config: input.chipConfig,
+      });
+    } catch (error) {
+      throw new LeagueValidationError(
+        error instanceof Error ? error.message : "Invalid chip preset configuration"
+      );
+    }
+
+    return this.db.league.update({
+      where: { id: leagueId },
+      data: {
+        chipPreset: policy.preset,
+        chipConfig: serializeLeagueChipConfig(policy),
+      },
+    });
+  }
+
+  public async getLeagueChipPolicy(leagueId: string) {
+    const league = await this.db.league.findUnique({
+      where: { id: leagueId },
+      select: { id: true, isPrivate: true, chipPreset: true, chipConfig: true },
+    });
+    if (!league) {
+      throw new LeagueNotFoundError(leagueId);
+    }
+    try {
+      return resolveLeagueChipConfig({
+        isPrivate: league.isPrivate,
+        preset: league.chipPreset,
+        config: league.chipConfig,
+      });
+    } catch (error) {
+      throw new LeagueValidationError(
+        error instanceof Error ? error.message : "Invalid league chip configuration"
+      );
+    }
   }
 
   /**

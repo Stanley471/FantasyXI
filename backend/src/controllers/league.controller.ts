@@ -68,6 +68,56 @@ export async function createLeague(
 }
 
 /**
+ * GET /api/v1/leagues/:id/chip-policy
+ * Returns the resolved chip rules for a league (private league presets included).
+ */
+export async function getLeagueChipPolicy(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const policy = await leagueService.getLeagueChipPolicy(req.params.id as string);
+    res.json({ success: true, data: policy });
+  } catch (error) {
+    if (sendLeagueError(error, res)) return;
+    next(error);
+  }
+}
+
+/**
+ * PATCH/PUT /api/v1/leagues/:id/chip-preset
+ * Allows a private league creator to select Mystery, Limitless or Custom chips
+ * before the league starts.
+ */
+export async function updateLeagueChipPreset(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+    const { chipPreset, chipConfig } = req.body ?? {};
+    const league = await leagueService.updateChipPreset(
+      req.params.id as string,
+      req.user.id,
+      { chipPreset, chipConfig }
+    );
+    res.json({
+      success: true,
+      message: "League chip preset updated successfully",
+      data: league,
+    });
+  } catch (error) {
+    if (sendLeagueError(error, res)) return;
+    next(error);
+  }
+}
+
+/**
  * Maps league domain errors to HTTP responses; returns false for unknown errors.
  */
 function sendLeagueError(error: unknown, res: Response): boolean {
