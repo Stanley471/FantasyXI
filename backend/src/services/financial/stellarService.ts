@@ -295,9 +295,14 @@ export class StellarService {
   public isValidStellarAddress(address: string): boolean {
     if (!address || typeof address !== "string") return false;
     return (
-      StrKey.isValidEd25519PublicKey(address) ||
+      this.isValidStellarPublicKey(address) ||
       StrKey.isValidContract(address)
     );
+  }
+
+  /** Validate a checksummed Stellar Ed25519 account public key (G...). */
+  public isValidStellarPublicKey(publicKey: string): boolean {
+    return typeof publicKey === "string" && StrKey.isValidEd25519PublicKey(publicKey);
   }
 
   /**

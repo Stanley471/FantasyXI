@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { api, ApiError } from "@/lib/api";
 import { redirectToGoogleSignIn, safeReturnTo } from "@/lib/googleAuth";
-import { IconFootball, IconGoogle, IconAlertCircle, IconCheck } from "@/components/ui/Icons";
+import { IconFootball, IconGoogle, IconAlertCircle, IconCheck, IconEye, IconEyeOff } from "@/components/ui/Icons";
 import { Button } from "@/components/ui/Button";
 
 function RegisterForm() {
@@ -162,7 +162,7 @@ function RegisterForm() {
         </div>
 
         {/* Registration Form */}
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} autoComplete="on" className="space-y-4">
           <div>
             <label
               htmlFor="name"
@@ -190,6 +190,7 @@ function RegisterForm() {
             </label>
             <input
               id="username"
+              name="username"
               type="text"
               required
               autoComplete="username"
@@ -212,6 +213,7 @@ function RegisterForm() {
             </label>
             <input
               id="email"
+              name="email"
               type="email"
               required
               autoComplete="email"
@@ -233,13 +235,16 @@ function RegisterForm() {
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors"
+                aria-label={showPassword ? "Hide passwords" : "Show passwords"}
+                aria-pressed={showPassword}
+                className="rounded text-slate-400 hover:text-slate-700 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#37003c]"
               >
-                {showPassword ? "Hide" : "Show"}
+                {showPassword ? <IconEyeOff size={18} aria-hidden="true" /> : <IconEye size={18} aria-hidden="true" />}
               </button>
             </div>
             <input
               id="password"
+              name="password"
               type={showPassword ? "text" : "password"}
               required
               autoComplete="new-password"
@@ -259,6 +264,7 @@ function RegisterForm() {
             </label>
             <input
               id="confirmPassword"
+              name="confirmPassword"
               type={showPassword ? "text" : "password"}
               required
               autoComplete="new-password"

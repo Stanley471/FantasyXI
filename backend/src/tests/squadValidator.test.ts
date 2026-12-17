@@ -5,6 +5,7 @@ import {
   SquadValidationError,
   SquadLockedError,
   PlayerForValidation,
+  calculateSquadBudget,
   MAX_SQUAD_NAME_LENGTH,
 } from "../services/squad/squadValidator.js";
 import { Position, SquadPlayerSelection } from "../types/index.js";
@@ -227,6 +228,18 @@ describe("SquadValidator Domain Rules", () => {
       () => SquadValidator.validateDeadline(deadline, afterDeadline),
       SquadLockedError
     );
+  });
+});
+
+describe("calculateSquadBudget", () => {
+  it("rounds squad cost and remaining budget to one decimal place", () => {
+    const summary = calculateSquadBudget([{ price: 33.34 }, { price: 46.67 }], 100);
+    assert.deepEqual(summary, { totalCost: 80, remainingBudget: 20, isOverBudget: false });
+  });
+
+  it("flags squads above a custom budget", () => {
+    const summary = calculateSquadBudget([{ price: 40 }, { price: 35.1 }], 75);
+    assert.deepEqual(summary, { totalCost: 75.1, remainingBudget: -0.1, isOverBudget: true });
   });
 });
 
