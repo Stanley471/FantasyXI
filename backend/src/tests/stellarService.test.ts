@@ -100,6 +100,18 @@ describe("StellarService Abstraction & Validation", () => {
       assert.equal(service.isValidStellarAddress(""), false);
     });
 
+    it("should validate only checksummed Stellar account public keys", () => {
+      const publicKey = senderKp.publicKey();
+      const contractId = StrKey.encodeContract(Buffer.alloc(32, 7));
+      const corrupted = `${publicKey.slice(0, -1)}${publicKey.endsWith("A") ? "B" : "A"}`;
+
+      assert.equal(service.isValidStellarPublicKey(publicKey), true);
+      assert.equal(service.isValidStellarPublicKey(contractId), false);
+      assert.equal(service.isValidStellarPublicKey(corrupted), false);
+      assert.equal(service.isValidStellarPublicKey("G_INVALID_ADDRESS"), false);
+      assert.equal(service.isValidStellarPublicKey(""), false);
+    });
+
     it("should correctly validate 64-character hex transaction hashes", () => {
       assert.equal(service.isValidTransactionHash(VALID_TX_HASH), true);
       assert.equal(service.isValidTransactionHash("too-short"), false);

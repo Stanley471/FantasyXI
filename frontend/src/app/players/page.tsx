@@ -32,13 +32,19 @@ export default function PlayersPage() {
   function toggleCompare(playerId: number) {
     setCompareIds((prev) => {
       if (prev.includes(playerId)) return prev.filter((id) => id !== playerId);
-      if (prev.length >= 2) return [prev[1], playerId];
+      if (prev.length >= 4) return prev;
       return [...prev, playerId];
     });
   }
 
   const compareA = players.find((p) => p.id === compareIds[0]) ?? null;
   const compareB = players.find((p) => p.id === compareIds[1]) ?? null;
+  const comparePlayers = useMemo(
+    () => compareIds
+      .map((id) => players.find((player) => player.id === id))
+      .filter((player): player is Player => Boolean(player)),
+    [compareIds, players]
+  );
 
   // Ref on the scrollable table wrapper for the virtualiser
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -274,7 +280,7 @@ export default function PlayersPage() {
                             type="checkbox"
                             aria-label={`Select ${p.displayName || p.lastName} to compare`}
                             checked={compareIds.includes(p.id)}
-                            disabled={!compareIds.includes(p.id) && compareIds.length >= 2}
+                            disabled={!compareIds.includes(p.id) && compareIds.length >= 4}
                             onChange={() => toggleCompare(p.id)}
                             className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                           />
@@ -483,8 +489,16 @@ export default function PlayersPage() {
             </div>
           </>
         ) : (
-          <div className="py-20 text-center text-slate-500 text-xs">
-            No footballers found matching the specified filters.
+          <div className="py-20 px-6 text-center text-slate-500 text-xs" role="status">
+            <IconSearch className="w-8 h-8 mx-auto mb-3 text-slate-300" />
+            <p className="font-semibold text-slate-700">
+              {search.trim()
+                ? `No players match “${search.trim()}”.`
+                : "No players match the selected filters."}
+            </p>
+            <p className="mt-1 text-slate-400">
+              Try a different name or broaden your position and club filters.
+            </p>
           </div>
         )}
       </div>
@@ -493,14 +507,14 @@ export default function PlayersPage() {
       {compareIds.length > 0 && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 bg-slate-900 text-white rounded-2xl shadow-xl px-4 py-3 text-xs">
           <span className="font-medium">
-            {compareIds.length === 2
-              ? "2 players selected"
-              : "Select 1 more player to compare"}
+            {compareIds.length >= 2
+              ? `${compareIds.length} players selected`
+              : `Select ${2 - compareIds.length} more player${compareIds.length === 1 ? "" : "s"} to compare`}
           </span>
           <Button
             variant="primary"
             size="sm"
-            disabled={compareIds.length !== 2}
+            disabled={compareIds.length < 2}
             onClick={() => setIsCompareOpen(true)}
             className="uppercase font-bold tracking-wide text-[11px] disabled:opacity-40 disabled:cursor-not-allowed"
           >
@@ -516,12 +530,13 @@ export default function PlayersPage() {
         </div>
       )}
 
-      {compareA && compareB && (
+      {comparePlayers.length >= 2 && (
         <PlayerCompareModal
           isOpen={isCompareOpen}
           onClose={() => setIsCompareOpen(false)}
-          playerA={compareA}
-          playerB={compareB}
+          players={comparePlayers}
+          playerA={compareA ?? undefined}
+          playerB={compareB ?? undefined}
         />
       )}
     </div>

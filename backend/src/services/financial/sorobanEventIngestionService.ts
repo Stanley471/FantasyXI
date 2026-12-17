@@ -39,6 +39,8 @@ export interface DecodedSorobanEvent {
   id: string;
   contractId: string;
   eventName: string;
+  /** Version of the event schema used to decode this event. Legacy events default to 1. */
+  schemaVersion: number;
   category: SorobanEventCategory;
   /** Contract league ID (as a decimal string) for league-scoped events. */
   leagueId: string | null;
@@ -131,8 +133,17 @@ interface EventSchema {
   extraTopics?: string[];
 }
 
-/** Event layouts published by contracts/src/lib.rs. */
-export const SOROBAN_EVENT_SCHEMAS: Record<string, EventSchema> = {
+export const SOROBAN_EVENT_SCHEMA_VERSION_LEGACY = 1;
+export const SOROBAN_EVENT_SCHEMA_VERSION_CURRENT = 2;
+/** Reserved trailing topic marker for explicitly versioned events. */
+export const SOROBAN_EVENT_SCHEMA_VERSION_TOPIC = "schema_version";
+
+export type SorobanEventSchemaVersion =
+  | typeof SOROBAN_EVENT_SCHEMA_VERSION_LEGACY
+  | typeof SOROBAN_EVENT_SCHEMA_VERSION_CURRENT;
+
+/** Event layouts published by contracts/src/lib.rs before schema versioning. */
+const LEGACY_EVENT_SCHEMAS: Record<string, EventSchema> = {
   deposit: { category: "LeagueDeposit", subject: "leagueId", fields: ["participant", "amount"] },
   settle: { category: "Settlement", subject: "leagueId", fields: ["totalPayout", "platformFee"] },
   m_settle: { category: "Settlement", subject: "leagueId", fields: ["merkleRoot", "totalPrizePool"] },
@@ -157,6 +168,58 @@ export const SOROBAN_EVENT_SCHEMAS: Record<string, EventSchema> = {
   PauseActionExecuted: { category: "Governance", subject: "proposalId", fields: ["action"] },
 };
 
+/**
+ * Versioned event schemas. Version 2 uses an explicit trailing
+ * (`schema_version`, u32) topic pair; its field layouts start from v1 and can
+ * evolve independently without changing how historical events are decoded.
+ */
+export const SOROBAN_EVENT_SCHEMA_REGISTRY: Record<number, Record<string, EventSchema>> = {
+  [SOROBAN_EVENT_SCHEMA_VERSION_LEGACY]: LEGACY_EVENT_SCHEMAS,
+  [SOROBAN_EVENT_SCHEMA_VERSION_CURRENT]: {
+    ...LEGACY_EVENT_SCHEMAS,
+  },
+};
+
+/** Latest event schemas, exported for discovery and compatibility. */
+export const SOROBAN_EVENT_SCHEMAS = SOROBAN_EVENT_SCHEMA_REGISTRY[SOROBAN_EVENT_SCHEMA_VERSION_CURRENT];
+
+interface VersionedEnvelope {
+  eventTopics: JsonValue[];
+  schemaVersion: number;
+  versionValid: boolean;
+}
+
+/**
+ * Reads an optional trailing (`schema_version`, version) topic envelope.
+ * Unversioned events are treated as v1 so historical ledgers remain decodable.
+ */
+function readVersionedEnvelope(topics: JsonValue[]): VersionedEnvelope {
+  if (
+    topics.length >= 2 &&
+    topics[topics.length - 2] === SOROBAN_EVENT_SCHEMA_VERSION_TOPIC
+  ) {
+    const rawVersion = topics[topics.length - 1];
+    const parsedVersion =
+      typeof rawVersion === "number"
+        ? rawVersion
+        : typeof rawVersion === "string" && /^\d+$/.test(rawVersion)
+          ? Number(rawVersion)
+          : Number.NaN;
+    return {
+      eventTopics: topics.slice(0, -2),
+      schemaVersion:
+        Number.isInteger(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 0,
+      versionValid: Number.isInteger(parsedVersion) && parsedVersion >= 1,
+    };
+  }
+
+  return {
+    eventTopics: topics,
+    schemaVersion: SOROBAN_EVENT_SCHEMA_VERSION_LEGACY,
+    versionValid: true,
+  };
+}
+
 function contractIdOf(event: rpc.Api.EventResponse | { contractId?: unknown }): string {
   const contract = event.contractId as { contractId?: () => string } | string | undefined;
   if (!contract) return "";
@@ -171,18 +234,32 @@ function contractIdOf(event: rpc.Api.EventResponse | { contractId?: unknown }): 
 export function decodeSorobanContractEvent(event: rpc.Api.EventResponse): DecodedSorobanEvent {
   const topics = (event.topic ?? []).map(decodeScVal);
   const data = event.value === undefined ? null : decodeScVal(event.value);
-  const eventName = typeof topics[0] === "string" ? topics[0] : "unknown";
-  const schema = SOROBAN_EVENT_SCHEMAS[eventName];
+  const envelope = readVersionedEnvelope(topics);
+  const eventName = typeof envelope.eventTopics[0] === "string" ? envelope.eventTopics[0] : "unknown";
+  const schemasForVersion = envelope.versionValid
+    ? SOROBAN_EVENT_SCHEMA_REGISTRY[envelope.schemaVersion]
+    : undefined;
+  const schema = schemasForVersion?.[eventName];
 
   const payload: { [key: string]: JsonValue } = {};
   let leagueId: string | null = null;
 
-  if (schema) {
-    const subject = topics[1] ?? null;
+  if (!envelope.versionValid) {
+    payload.topics = envelope.eventTopics.slice(1);
+    payload.data = data;
+    payload.schemaVersion = envelope.schemaVersion;
+    payload.schemaStatus = "invalid_version";
+  } else if (!schemasForVersion) {
+    payload.topics = envelope.eventTopics.slice(1);
+    payload.data = data;
+    payload.schemaVersion = envelope.schemaVersion;
+    payload.schemaStatus = "unsupported_version";
+  } else if (schema) {
+    const subject = envelope.eventTopics[1] ?? null;
     payload[schema.subject] = subject;
     if (schema.subject === "leagueId" && subject !== null) leagueId = String(subject);
     schema.extraTopics?.forEach((name, i) => {
-      payload[name] = topics[2 + i] ?? null;
+      payload[name] = envelope.eventTopics[2 + i] ?? null;
     });
     if (schema.fields.length === 1) {
       payload[schema.fields[0]] = data;
@@ -194,7 +271,7 @@ export function decodeSorobanContractEvent(event: rpc.Api.EventResponse): Decode
       payload.data = data;
     }
   } else {
-    payload.topics = topics.slice(1);
+    payload.topics = envelope.eventTopics.slice(1);
     payload.data = data;
   }
 
@@ -202,6 +279,7 @@ export function decodeSorobanContractEvent(event: rpc.Api.EventResponse): Decode
     id: event.id,
     contractId: contractIdOf(event),
     eventName,
+    schemaVersion: envelope.schemaVersion,
     category: schema?.category ?? "Other",
     leagueId,
     ledgerSeq: event.ledger,
@@ -403,6 +481,7 @@ export class SorobanEventIngestionService {
           id: event.id,
           contractId: contractIdOf(event),
           eventName: "undecodable",
+          schemaVersion: SOROBAN_EVENT_SCHEMA_VERSION_LEGACY,
           category: "Other",
           leagueId: null,
           ledgerSeq: event.ledger,
