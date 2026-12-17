@@ -141,31 +141,7 @@
   --fxi-focus-ring: #0000ff;
 }
 
-/* Legacy theme variables for backward compatibility */
 :root {
-  --background: var(--fxi-background);
-  --foreground: var(--fxi-foreground);
-  --surface: var(--fxi-surface);
-  --surface-hover: var(--fxi-surface-hover);
-  --surface-active: var(--fxi-surface-active);
-  --surface-card: var(--fxi-surface-card);
-  --border: var(--fxi-border);
-  --border-subtle: var(--fxi-border-subtle);
-  --primary: var(--fxi-primary);
-  --primary-hover: var(--fxi-primary-hover);
-  --primary-subtle: var(--fxi-primary-subtle);
-  --primary-glow: var(--fxi-primary-glow);
-  --secondary: var(--fxi-secondary);
-  --secondary-hover: var(--fxi-secondary-hover);
-  --secondary-subtle: var(--fxi-secondary-subtle);
-  --secondary-border: var(--fxi-secondary-border);
-  --accent-purple: var(--fxi-accent-purple);
-  --accent-blue: var(--fxi-accent-blue);
-  --accent-amber: var(--fxi-accent-amber);
-  --pitch-grass-1: var(--fxi-pitch-grass-1);
-  --pitch-grass-2: var(--fxi-pitch-grass-2);
-  --pitch-line: var(--fxi-pitch-line);
-
   /* Standardized Player Position Badge Design Tokens (Issue #481)
      GKP (Amber), DEF (Blue), MID (Green), FWD (Red).
      Meets WCAG AA contrast standards (>= 4.5:1) in light and dark views. */
@@ -285,28 +261,6 @@ textarea:focus-visible {
   background: #94a3b8;
 }
 
-/* Tactical Football Pitch Background */
-.pitch-canvas {
-  background: linear-gradient(180deg, #064e3b 0%, #065f46 50%, #047857 100%);
-  background-size: 100% 100%;
-  position: relative;
-  overflow: hidden;
-  box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.35);
-  border: 2px solid rgba(255, 255, 255, 0.3);
-  border-radius: 16px;
-}
-
-/* Lawn grass mowing stripes */
-.pitch-stripes {
-  background: repeating-linear-gradient(
-    0deg,
-    rgba(255, 255, 255, 0.04) 0px,
-    rgba(255, 255, 255, 0.04) 40px,
-    transparent 40px,
-    transparent 80px
-  );
-}
-
 /* Cards & Elevated Containers */
 .fxi-card {
   background-color: #ffffff;
@@ -320,19 +274,3 @@ textarea:focus-visible {
   box-shadow: 0 4px 12px 0 rgba(55, 0, 60, 0.06);
 }
 
-/* Special Gradients */
-.bg-fxi-purple {
-  background: linear-gradient(135deg, #37003c 0%, #200028 100%);
-}
-
-.bg-fxi-hero {
-  background: linear-gradient(105deg, #1b0235 0%, #2c0552 45%, #054832 100%);
-}
-
-.text-fxi-purple {
-  color: #37003c;
-}
-
-.text-fxi-green {
-  color: #00d26a;
-}

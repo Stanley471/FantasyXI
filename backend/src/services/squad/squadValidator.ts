@@ -55,6 +55,10 @@ export class SquadValidator {
    * other control/format characters (null bytes, backspaces, zero-width
    * marks) are stripped, runs of whitespace collapse to one space and the
    * result is trimmed.
+   *
+   * @param name - Untrusted squad name input.
+   * @returns The normalized squad name.
+   * @throws {SquadValidationError} When the normalized name is outside the allowed length.
    */
   public static sanitizeSquadName(name: unknown): string {
     const sanitized = (typeof name === "string" ? name : "")
@@ -76,6 +80,10 @@ export class SquadValidator {
 
   /**
    * Enforces that current timestamp has not passed the gameweek deadline.
+   *
+   * @param deadline - The gameweek lock time.
+   * @param now - Time to compare with the deadline; defaults to the current time.
+   * @throws {SquadLockedError} When the deadline has been reached or passed.
    */
   public static validateDeadline(deadline: Date, now: Date = new Date()): void {
     if (now.getTime() >= deadline.getTime()) {
@@ -85,6 +93,12 @@ export class SquadValidator {
 
   /**
    * Validates all core squad domain rules against player data.
+   *
+   * @param selections - The requested player selections and roles.
+   * @param players - Player records used to validate each selection.
+   * @param maxBudget - Maximum permitted squad cost.
+   * @returns A normalized summary of the valid squad.
+   * @throws {SquadValidationError} When one or more squad rules fail.
    */
   public static validateSquad(
     selections: SquadPlayerSelection[],
