@@ -24,6 +24,10 @@ import {
   getCoordinatedTransaction,
   runRetroactiveAdjustment,
 } from "../controllers/financialIntegrity.controller.js";
+import {
+  inspectEscrowRecovery,
+  recoverEscrowAccount,
+} from "../controllers/escrowRecovery.controller.js";
 import { idempotency } from "../middleware/idempotency.js";
 import { requireAuth, requirePermission } from "../middleware/authMiddleware.js";
 import { Permission } from "../types/index.js";
@@ -58,6 +62,17 @@ router.get("/audit/verify", requirePermission(Permission.FINANCIAL_AUDIT_READ), 
 // POST /api/v1/admin/reconciliation/ledger[?format=markdown] (issue #261):
 // on-demand PostgreSQL vs Stellar transaction reconciliation report
 router.post("/reconciliation/ledger", requirePermission(Permission.FINANCIAL_RECONCILE), runLedgerReconciliation);
+
+// GET /api/v1/admin/escrow-recovery/inspect[?sourceAccount=...&destinationAccount=...&expiresAt=...]
+// Builds a dry-run plan for sweeping and merging an expired Stellar escrow account.
+router.get("/escrow-recovery/inspect", inspectEscrowRecovery);
+
+// POST /api/v1/admin/escrow-recovery/recover (ADMIN only: moves funds and deletes the source account)
+router.post(
+  "/escrow-recovery/recover",
+  requirePermission(Permission.PAYOUT_MANAGE),
+  recoverEscrowAccount
+);
 
 // GET /api/v1/admin/transactions/:txHash (issue #260): transaction coordinator state
 router.get("/transactions/:txHash", getCoordinatedTransaction);

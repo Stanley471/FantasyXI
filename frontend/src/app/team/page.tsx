@@ -13,6 +13,8 @@ import {
 } from "@/lib/transferJournalSync";
 import type { MergeResolutionMap } from "@/lib/mergeResolver";
 import { TransferConflictModal } from "@/components/team/TransferConflictModal";
+import { RateMyTeamModal } from "@/components/team/RateMyTeamModal";
+import { DoubleGameweekAdvisorModal } from "@/components/team/DoubleGameweekAdvisorModal";
 import {
   enqueueSquadMutation,
   getQueuedMutations,
@@ -44,6 +46,8 @@ import {
   IconCheck,
   IconAlertCircle,
   IconSwap,
+  IconChart,
+  IconCrown,
 } from "@/components/ui/Icons";
 import { Button } from "@/components/ui/Button";
 import { PositionBadge } from "@/components/ui/Badge";
@@ -62,6 +66,12 @@ import {
 import { useTeamStore, LocalSquadPlayer, buildSquadPayload } from "@/store/teamStore";
 import { PlayerCard } from "@/components/pitch/PlayerCard";
 import { SquadShareExporter } from "@/components/team/SquadShareExporter";
+import { CaptaincySwapPreview } from "@/components/team/CaptaincySwapPreview";
+import {
+  buildCaptaincySwapPreview,
+  type CaptaincyRole,
+  type CaptaincySwapPreviewModel,
+} from "@/lib/captaincyPreview";
 
 export default function TeamPage() {
   const router = useRouter();
@@ -183,6 +193,9 @@ export default function TeamPage() {
   const [isDeadlinePassed, setIsDeadlinePassed] = useState(false);
   const [chipUsages, setChipUsages] = useState<SquadChipUsage[]>([]);
   const [isActivatingChip, setIsActivatingChip] = useState<boolean>(false);
+  const [captaincyPreview, setCaptaincyPreview] = useState<CaptaincySwapPreviewModel | null>(null);
+  const [isRateMyTeamOpen, setIsRateMyTeamOpen] = useState(false);
+  const [isDgwAdvisorOpen, setIsDgwAdvisorOpen] = useState(false);
 
   // Load existing squad
   useEffect(() => {
@@ -356,6 +369,60 @@ export default function TeamPage() {
 
   const isPlayerFormLoading =
     selectedPlayer !== undefined && formPlayerId !== selectedPlayer.playerId;
+
+  const handlePreviewCaptaincy = (playerId: number, role: CaptaincyRole) => {
+    const effectiveDeadline = isDeadlinePassed
+      ? new Date(0).toISOString()
+      : currentGameweek?.deadline ?? null;
+    const preview = buildCaptaincySwapPreview(players, playerId, role, effectiveDeadline);
+    setCaptaincyPreview(preview);
+    setSelectedPlayerId(null);
+
+    if (squadId && isOnline) {
+      api
+        .post<{
+          success: boolean;
+          data: {
+            locked: boolean;
+            lockReason: string | null;
+            valid: boolean;
+            errors: string[];
+          };
+        }>(`/api/v1/squads/${squadId}/captaincy/preview`, {
+          ...(role === "captain" ? { captainId: playerId } : { viceCaptainId: playerId }),
+        })
+        .then((response) => {
+          if (!response?.data) return;
+          setCaptaincyPreview((current) =>
+            current &&
+            current.targetPlayerId === playerId &&
+            current.role === role
+              ? {
+                  ...current,
+                  isLocked: response.data.locked,
+                  lockReason: response.data.lockReason,
+                  valid: response.data.valid,
+                  errors: response.data.errors,
+                }
+              : current
+          );
+        })
+        .catch(() => {
+          // The local preview remains usable while offline; saving still validates server-side.
+        });
+    }
+  };
+
+  const handleConfirmCaptaincyPreview = () => {
+    if (!captaincyPreview || !captaincyPreview.valid || captaincyPreview.isLocked) return;
+    if (captaincyPreview.role === "captain") {
+      handleSetCaptain(captaincyPreview.targetPlayerId);
+    } else {
+      handleSetViceCaptain(captaincyPreview.targetPlayerId);
+    }
+    setCaptaincyPreview(null);
+    toast.info("Captaincy preview applied. Save your squad to confirm the change.");
+  };
 
   // DND Handlers
   // PointerSensor (#462) unifies mouse and touch through pointer events so
@@ -874,6 +941,29 @@ export default function TeamPage() {
                 </button>
               </div>
             )}
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsRateMyTeamOpen(true)}
+                disabled={!squadId}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-indigo-800 transition-all hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                data-testid="rate-my-team-button"
+              >
+                <IconChart className="h-3.5 w-3.5" />
+                Rate My Team
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDgwAdvisorOpen(true)}
+                disabled={!squadId}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-amber-800 transition-all hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                data-testid="dgw-advisor-button"
+              >
+                <IconCrown className="h-3.5 w-3.5" />
+                DGW Advisor
+              </button>
+            </div>
           </div>
         </div>
 
@@ -951,6 +1041,20 @@ export default function TeamPage() {
           squadName={squadName}
           onResolve={handleResolveTransferConflicts}
           onCancel={() => setTransferConflict(null)}
+        />
+
+        <RateMyTeamModal
+          isOpen={isRateMyTeamOpen}
+          squadId={squadId}
+          gameweekId={currentGameweek?.id ?? null}
+          onClose={() => setIsRateMyTeamOpen(false)}
+        />
+
+        <DoubleGameweekAdvisorModal
+          isOpen={isDgwAdvisorOpen}
+          squadId={squadId}
+          gameweekId={currentGameweek?.id ?? null}
+          onClose={() => setIsDgwAdvisorOpen(false)}
         />
 
         {/* Offline mode: read-only view of the squad saved on this device */}
@@ -1037,6 +1141,14 @@ export default function TeamPage() {
           </div>
         )}
 
+        {captaincyPreview && (
+          <CaptaincySwapPreview
+            preview={captaincyPreview}
+            onConfirm={handleConfirmCaptaincyPreview}
+            onCancel={() => setCaptaincyPreview(null)}
+          />
+        )}
+
         {/* Action Modal when player is clicked */}
         {selectedPlayer && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-0 bg-slate-950/60 backdrop-blur-sm animate-fadeIn">
@@ -1062,7 +1174,7 @@ export default function TeamPage() {
                       type="button"
                       variant={selectedPlayer.isCaptain ? "primary" : "secondary"}
                       size="md"
-                      onClick={() => { handleSetCaptain(selectedPlayer.playerId); setSelectedPlayerId(null); }}
+                      onClick={() => handlePreviewCaptaincy(selectedPlayer.playerId, "captain")}
                       className="w-full justify-start text-xs font-bold uppercase tracking-wider"
                     >
                       (C) Make Captain
@@ -1071,7 +1183,7 @@ export default function TeamPage() {
                       type="button"
                       variant={selectedPlayer.isViceCaptain ? "primary" : "secondary"}
                       size="md"
-                      onClick={() => { handleSetViceCaptain(selectedPlayer.playerId); setSelectedPlayerId(null); }}
+                      onClick={() => handlePreviewCaptaincy(selectedPlayer.playerId, "vice-captain")}
                       className="w-full justify-start text-xs font-bold uppercase tracking-wider"
                     >
                       (V) Make Vice-Captain

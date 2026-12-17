@@ -31,17 +31,18 @@ export function useVirtualList<T>(
   items: T[],
   itemHeight: number,
   containerRef: RefObject<HTMLElement | null>,
-  overscan: number = 5
+  overscan: number = 5,
+  fallbackContainerHeight: number = 0
 ): UseVirtualListResult<T> {
   const [scrollTop, setScrollTop] = useState(0);
-  const [containerHeight, setContainerHeight] = useState(0);
+  const [containerHeight, setContainerHeight] = useState(fallbackContainerHeight);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     // Capture initial dimensions
-    setContainerHeight(el.clientHeight);
+    setContainerHeight(el.clientHeight || fallbackContainerHeight);
     setScrollTop(el.scrollTop);
 
     // Passive scroll listener — never blocks the main thread
@@ -50,29 +51,38 @@ export function useVirtualList<T>(
     };
 
     // ResizeObserver keeps containerHeight in sync (e.g. window resize, modal open)
-    const resizeObserver = new ResizeObserver(() => {
-      setContainerHeight(el.clientHeight);
-    });
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            setContainerHeight(el.clientHeight || fallbackContainerHeight);
+          })
+        : null;
 
     el.addEventListener("scroll", handleScroll, { passive: true });
-    resizeObserver.observe(el);
+    resizeObserver?.observe(el);
 
     return () => {
       el.removeEventListener("scroll", handleScroll);
-      resizeObserver.disconnect();
+      resizeObserver?.disconnect();
     };
-  }, [containerRef]);
+  }, [containerRef, fallbackContainerHeight]);
+
+  if (itemHeight <= 0 || !Number.isFinite(itemHeight)) {
+    return { virtualItems: [], totalHeight: 0, startIndex: 0, endIndex: -1 };
+  }
 
   const totalHeight = items.length * itemHeight;
+  const effectiveHeight = containerHeight > 0 ? containerHeight : fallbackContainerHeight;
 
-  if (items.length === 0 || containerHeight === 0) {
+  if (items.length === 0 || effectiveHeight <= 0) {
     return { virtualItems: [], totalHeight, startIndex: 0, endIndex: -1 };
   }
 
-  const startIndex = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
+  const safeOverscan = Math.max(0, Math.floor(overscan));
+  const startIndex = Math.max(0, Math.floor(scrollTop / itemHeight) - safeOverscan);
   const endIndex = Math.min(
     items.length - 1,
-    Math.ceil((scrollTop + containerHeight) / itemHeight) + overscan
+    Math.ceil((scrollTop + effectiveHeight) / itemHeight) + safeOverscan
   );
 
   const virtualItems: VirtualItem<T>[] = [];

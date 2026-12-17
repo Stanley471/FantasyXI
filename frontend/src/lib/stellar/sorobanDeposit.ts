@@ -223,6 +223,97 @@ const DEFAULT_SOROBAN_RPC =
 const DEFAULT_NETWORK_PASSPHRASE =
   process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE || Networks.TESTNET;
 
+export interface PrepareDepositParams {
+  escrowContractId: string;
+  leagueId: number | string;
+  userPublicKey: string;
+  rpcUrl?: string;
+  networkPassphrase?: string;
+  onProgress?: (status: string) => void;
+  server?: SimulationServer;
+}
+
+export interface PreparedDepositTransaction {
+  preparedXdr: string;
+  estimate: FeeEstimate;
+  networkPassphrase: string;
+}
+
+/**
+ * Builds and simulates a Soroban deposit transaction without requesting a
+ * signature. Callers can hand the prepared XDR to a mobile wallet via
+ * SEP-0007 or sign it with a connected extension wallet.
+ */
+export async function prepareDepositTransaction(
+  params: PrepareDepositParams
+): Promise<PreparedDepositTransaction> {
+  const {
+    escrowContractId,
+    leagueId,
+    userPublicKey,
+    rpcUrl = DEFAULT_SOROBAN_RPC,
+    networkPassphrase = DEFAULT_NETWORK_PASSPHRASE,
+    onProgress,
+  } = params;
+
+  if (!escrowContractId) {
+    throw new Error("Escrow contract ID is required for deposit.");
+  }
+  if (!userPublicKey) {
+    throw new Error("User public key is required for deposit.");
+  }
+
+  onProgress?.("Connecting to Stellar network...");
+  const server: SimulationServer = params.server ?? new rpc.Server(rpcUrl, { allowHttp: false });
+
+  onProgress?.("Fetching account sequence...");
+  let account;
+  try {
+    account = await server.getAccount(userPublicKey);
+  } catch {
+    throw new Error(
+      `Failed to load account ${userPublicKey}. Ensure your Testnet account is funded with XLM for gas fees.`
+    );
+  }
+
+  onProgress?.("Building contract invocation...");
+  const contract = new Contract(escrowContractId);
+  const uuidHex = String(leagueId).replace(/-/g, "").slice(0, 16);
+  let contractLeagueId: bigint;
+  if (typeof leagueId === "string" && /^[0-9a-fA-F]{8}-/.test(leagueId)) {
+    contractLeagueId = BigInt(`0x${uuidHex}`);
+  } else {
+    const numericLeagueId =
+      typeof leagueId === "string" ? parseInt(leagueId, 10) : leagueId;
+    if (isNaN(numericLeagueId) || numericLeagueId < 0) {
+      throw new Error(`Invalid league ID for escrow: ${leagueId}`);
+    }
+    contractLeagueId = BigInt(numericLeagueId);
+  }
+
+  const depositOp = contract.call(
+    "deposit",
+    new Address(userPublicKey).toScVal(),
+    nativeToScVal(contractLeagueId, { type: "u64" })
+  );
+
+  const tx = new TransactionBuilder(account, {
+    fee: "100000",
+    networkPassphrase,
+  })
+    .addOperation(depositOp)
+    .setTimeout(180)
+    .build();
+
+  onProgress?.("Simulating transaction footprint...");
+  const { preparedTx, estimate } = await simulateDeposit(server, tx);
+  return {
+    preparedXdr: preparedTx.toXDR(),
+    estimate,
+    networkPassphrase,
+  };
+}
+
 /**
  * Builds, prepares, signs through the selected wallet, submits, and confirms a Soroban escrow deposit transaction.
  */

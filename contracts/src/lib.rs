@@ -6,6 +6,7 @@ extern crate self as fantasyxi_escrow;
 #[cfg(test)]
 extern crate std;
 pub mod shielded_batcher;
+pub mod yield_escrow;
 pub use shielded_batcher::{
     BatchExecutionReport, BatcherConfig, QuarantinedPayout, QueuedPayout, ShieldedBatch,
     ShieldedOutput, MAX_BATCH_SIZE,
@@ -15,6 +16,7 @@ use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes,
     BytesN, Env, Symbol, Vec,
 };
+pub use yield_escrow::{YieldAdapterConfig, YieldEscrowError, YieldSeasonState, MAX_RESERVE_BPS};
 
 const DAY_IN_LEDGERS: u32 = 17280;
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
@@ -27,7 +29,11 @@ pub const MAX_FEE_BPS: u32 = 500; // Hard invariant: max 5% platform fee
 pub const PARTICIPANTS_PER_PAGE: u32 = 50;
 pub const TIMELOCK_DELAY_LEDGERS: u32 = 2 * DAY_IN_LEDGERS; // 34,560 ledgers (48 hours)
 pub const UPGRADE_TIMELOCK_LEDGERS: u32 = TIMELOCK_DELAY_LEDGERS;
+pub const DEFAULT_TREASURY_EPOCH_LEDGERS: u32 = 30 * DAY_IN_LEDGERS;
+pub const MAX_TREASURY_EPOCH_LEDGERS: u32 = 365 * DAY_IN_LEDGERS;
+pub const MAX_TREASURY_WITHDRAWAL_BPS: u32 = 10_000;
 pub const EMERGENCY_UNPAUSE_DELAY_SECONDS: u64 = 24 * 60 * 60;
+pub const MAX_BATCH_CLAIM_LEAGUES: u32 = 50;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -81,6 +87,14 @@ pub enum EscrowError {
     EmptyBatch = 46,
     InsufficientShieldedBalance = 47,
     UnshieldedLeakDetected = 48,
+    InvalidUpgradeHash = 49,
+    UpgradeCancelled = 50,
+    InvalidTreasuryConfig = 51,
+    InsufficientTreasuryReserve = 52,
+    TreasuryEpochLimitExceeded = 53,
+    TreasuryProposalCancelled = 54,
+    TreasuryProposalExecuted = 55,
+    TreasuryWorkflowRequired = 56,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,6 +154,50 @@ pub struct UpgradeProposal {
     pub wasm_hash: BytesN<32>,
     pub proposer: Address,
     pub unlock_ledger: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[contracttype]
+pub struct UpgradeGovernance {
+    pub wasm_hash: BytesN<32>,
+    pub proposer: Address,
+    pub proposed_ledger: u32,
+    pub unlock_ledger: u32,
+    pub approvals: Vec<Address>,
+    pub cancelled: bool,
+    pub executed: bool,
+    pub executed_ledger: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[contracttype]
+pub struct UpgradeExecution {
+    pub wasm_hash: BytesN<32>,
+    pub proposer: Address,
+    pub approvals: Vec<Address>,
+    pub executed_ledger: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[contracttype]
+pub struct TreasuryConfig {
+    pub epoch_duration_ledgers: u32,
+    pub max_withdrawal_bps: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[contracttype]
+pub struct TreasuryWithdrawal {
+    pub id: u64,
+    pub proposer: Address,
+    pub destination: Address,
+    pub asset: Address,
+    pub amount: i128,
+    pub created_ledger: u32,
+    pub unlock_ledger: u32,
+    pub approvals: Vec<Address>,
+    pub cancelled: bool,
+    pub executed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -233,6 +291,17 @@ pub enum DataKey {
     ShieldedBalance(BytesN<32>, Address),
     ShieldedBatch(u64),
     TransparentAddressFingerprint(BytesN<32>),
+    UpgradeGovernance,
+    UpgradeExecution(u32),
+    UpgradeExecutionCount,
+    TreasuryConfig,
+    TreasuryReserve(Address),
+    TreasuryEncumbered(Address),
+    TreasuryEpochLimit(Address),
+    TreasuryEpochSpent(Address, u64),
+    TreasuryWithdrawal(u64),
+    YieldAdapterConfig,
+    YieldSeason(u64),
 }
 
 /// # Issue #83: Soroban Escrow Smart Contract for Fantasy Leagues
@@ -406,11 +475,7 @@ impl FantasyXIEscrow {
     }
 
     /// Configures the platform fee basis points subject to the immutable MAX_FEE_BPS cap.
-    pub fn set_platform_fee_bps(
-        env: Env,
-        admin: Address,
-        fee_bps: u32,
-    ) -> Result<(), EscrowError> {
+    pub fn set_platform_fee_bps(env: Env, admin: Address, fee_bps: u32) -> Result<(), EscrowError> {
         Self::require_admin(&env, &admin)?;
         if fee_bps > MAX_FEE_BPS {
             return Err(EscrowError::FeeExceedsMaxCap);
@@ -1071,14 +1136,20 @@ impl FantasyXIEscrow {
 
         let token_client = token::Client::new(&env, &league.asset);
 
-        // 1. Transfer net platform fee and affiliate cut
+        // 1. Transfer net platform fee and affiliate cut. When the contract is
+        // configured as the treasury, retain the fee and record it as a
+        // withdrawable reserve governed by the multisig treasury workflow.
         let net_platform_fee = platform_fee - affiliate_cut;
         if net_platform_fee > 0 {
-            token_client.transfer(
-                &env.current_contract_address(),
-                &platform_treasury,
-                &net_platform_fee,
-            );
+            if platform_treasury == env.current_contract_address() {
+                Self::credit_treasury_reserve_internal(&env, &league.asset, net_platform_fee);
+            } else {
+                token_client.transfer(
+                    &env.current_contract_address(),
+                    &platform_treasury,
+                    &net_platform_fee,
+                );
+            }
         }
 
         if let Some(affiliate) = affiliate_address {
@@ -1470,6 +1541,9 @@ impl FantasyXIEscrow {
         new_wasm_hash: BytesN<32>,
     ) -> Result<(), EscrowError> {
         proposer.require_auth();
+        if new_wasm_hash.to_array().iter().all(|byte| *byte == 0) {
+            return Err(EscrowError::InvalidUpgradeHash);
+        }
         let config: AdminConfig = env
             .storage()
             .instance()
@@ -1479,7 +1553,11 @@ impl FantasyXIEscrow {
             return Err(EscrowError::NotAuthorized);
         }
 
-        let unlock_ledger = env.ledger().sequence() + UPGRADE_TIMELOCK_LEDGERS;
+        let proposed_ledger = env.ledger().sequence();
+        let unlock_ledger = proposed_ledger.saturating_add(UPGRADE_TIMELOCK_LEDGERS);
+        let mut approvals = Vec::new(&env);
+        approvals.push_back(proposer.clone());
+
         env.storage().instance().set(
             &DataKey::PendingUpgrade,
             &UpgradeProposal {
@@ -1488,6 +1566,22 @@ impl FantasyXIEscrow {
                 unlock_ledger,
             },
         );
+        env.storage().instance().set(
+            &DataKey::UpgradeGovernance,
+            &UpgradeGovernance {
+                wasm_hash: new_wasm_hash.clone(),
+                proposer: proposer.clone(),
+                proposed_ledger,
+                unlock_ledger,
+                approvals,
+                cancelled: false,
+                executed: false,
+                executed_ledger: 0,
+            },
+        );
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.events().publish(
             (Symbol::new(&env, "upgrade_proposed"), proposer),
             (new_wasm_hash, unlock_ledger),
@@ -1499,14 +1593,134 @@ impl FantasyXIEscrow {
         env.storage().instance().get(&DataKey::PendingUpgrade)
     }
 
+    /// Returns the full lifecycle state of the active or most recent upgrade.
+    pub fn get_upgrade_governance(env: Env) -> Option<UpgradeGovernance> {
+        env.storage().instance().get(&DataKey::UpgradeGovernance)
+    }
+
+    /// Returns the immutable governance timelock applied to upgrades.
+    pub fn get_upgrade_timelock_ledgers(_env: Env) -> u32 {
+        UPGRADE_TIMELOCK_LEDGERS
+    }
+
+    /// Records an additional configured signer approval for a pending upgrade.
+    pub fn approve_upgrade(
+        env: Env,
+        caller: Address,
+        wasm_hash: BytesN<32>,
+    ) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let config: AdminConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminConfig)
+            .ok_or(EscrowError::NotInitialized)?;
+        if !config.signers.contains(&caller) {
+            return Err(EscrowError::NotAuthorized);
+        }
+
+        let mut governance: UpgradeGovernance = env
+            .storage()
+            .instance()
+            .get(&DataKey::UpgradeGovernance)
+            .ok_or(EscrowError::UpgradeNotProposed)?;
+        if governance.cancelled {
+            return Err(EscrowError::UpgradeCancelled);
+        }
+        if governance.executed {
+            return Err(EscrowError::ProposalExecuted);
+        }
+        if governance.wasm_hash != wasm_hash {
+            return Err(EscrowError::HashMismatch);
+        }
+        if governance.approvals.contains(&caller) {
+            return Err(EscrowError::AlreadyApproved);
+        }
+
+        governance.approvals.push_back(caller.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeGovernance, &governance);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+        env.events().publish(
+            (Symbol::new(&env, "upgrade_approved"), caller),
+            (wasm_hash, governance.approvals.len()),
+        );
+        Ok(())
+    }
+
+    /// Cancels a pending upgrade before execution and clears the pending slot.
+    pub fn cancel_upgrade(
+        env: Env,
+        caller: Address,
+        wasm_hash: BytesN<32>,
+    ) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let config: AdminConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminConfig)
+            .ok_or(EscrowError::NotInitialized)?;
+        if !config.signers.contains(&caller) {
+            return Err(EscrowError::NotAuthorized);
+        }
+
+        let mut governance: UpgradeGovernance = env
+            .storage()
+            .instance()
+            .get(&DataKey::UpgradeGovernance)
+            .ok_or(EscrowError::UpgradeNotProposed)?;
+        if governance.executed {
+            return Err(EscrowError::ProposalExecuted);
+        }
+        if governance.cancelled {
+            return Err(EscrowError::UpgradeCancelled);
+        }
+        if governance.wasm_hash != wasm_hash {
+            return Err(EscrowError::HashMismatch);
+        }
+
+        governance.cancelled = true;
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeGovernance, &governance);
+        env.storage().instance().remove(&DataKey::PendingUpgrade);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+        env.events()
+            .publish((Symbol::new(&env, "upgrade_cancelled"), caller), wasm_hash);
+        Ok(())
+    }
+
+    /// Returns the number of upgrades executed by this contract.
+    pub fn get_upgrade_execution_count(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::UpgradeExecutionCount)
+            .unwrap_or(0)
+    }
+
+    /// Returns a 1-indexed execution history record for an upgrade.
+    pub fn get_upgrade_execution(env: Env, index: u32) -> Option<UpgradeExecution> {
+        if index == 0 {
+            return None;
+        }
+        env.storage()
+            .instance()
+            .get(&DataKey::UpgradeExecution(index))
+    }
+
     /// Upgrades the executing contract to a new WASM executable.
     ///
     /// Requires an M-of-N quorum of configured signers (each must authorize the
-    /// invocation) and a matching proposal whose timelock has elapsed.
-    /// Uses Soroban's WASM hash substitution via `update_current_contract_wasm`:
-    /// `new_wasm_hash` must already be uploaded to the ledger beforehand. The
-    /// contract address and all existing state (admin, leagues, deposits,
-    /// prizes) are preserved across the upgrade.
+    /// invocation), a non-cancelled governance proposal matching the hash, and
+    /// an elapsed timelock. Uses Soroban's WASM hash substitution via
+    /// `update_current_contract_wasm`: `new_wasm_hash` must already be uploaded
+    /// to the ledger beforehand. The contract address and all existing state
+    /// (admin, leagues, deposits, prizes) are preserved across the upgrade.
     pub fn upgrade(
         env: Env,
         approvals: Vec<Address>,
@@ -1514,19 +1728,78 @@ impl FantasyXIEscrow {
     ) -> Result<(), EscrowError> {
         Self::authorize_signers(&env, &approvals)?;
 
-        let pending: UpgradeProposal = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingUpgrade)
-            .ok_or(EscrowError::UpgradeNotProposed)?;
+        let pending_opt: Option<UpgradeProposal> =
+            env.storage().instance().get(&DataKey::PendingUpgrade);
+        let pending = match pending_opt {
+            Some(value) => value,
+            None => {
+                if let Some(governance) = env
+                    .storage()
+                    .instance()
+                    .get::<_, UpgradeGovernance>(&DataKey::UpgradeGovernance)
+                {
+                    if governance.cancelled && governance.wasm_hash == new_wasm_hash {
+                        return Err(EscrowError::UpgradeCancelled);
+                    }
+                }
+                return Err(EscrowError::UpgradeNotProposed);
+            }
+        };
         if pending.wasm_hash != new_wasm_hash {
             return Err(EscrowError::HashMismatch);
+        }
+
+        let governance_opt: Option<UpgradeGovernance> =
+            env.storage().instance().get(&DataKey::UpgradeGovernance);
+        if let Some(ref governance) = governance_opt {
+            if governance.wasm_hash != new_wasm_hash {
+                return Err(EscrowError::HashMismatch);
+            }
+            if governance.cancelled {
+                return Err(EscrowError::UpgradeCancelled);
+            }
+            if governance.executed {
+                return Err(EscrowError::UpgradeNotProposed);
+            }
+            if env.ledger().sequence() < governance.unlock_ledger {
+                return Err(EscrowError::TimelockActive);
+            }
         }
         if env.ledger().sequence() < pending.unlock_ledger {
             return Err(EscrowError::TimelockActive);
         }
 
+        let executed_ledger = env.ledger().sequence();
+        if let Some(mut governance) = governance_opt {
+            governance.executed = true;
+            governance.executed_ledger = executed_ledger;
+            env.storage()
+                .instance()
+                .set(&DataKey::UpgradeGovernance, &governance);
+        }
+
+        let execution_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::UpgradeExecutionCount)
+            .unwrap_or(0);
+        let next_execution = execution_count.saturating_add(1);
+        env.storage().instance().set(
+            &DataKey::UpgradeExecution(next_execution),
+            &UpgradeExecution {
+                wasm_hash: new_wasm_hash.clone(),
+                proposer: pending.proposer,
+                approvals: approvals.clone(),
+                executed_ledger,
+            },
+        );
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeExecutionCount, &next_execution);
         env.storage().instance().remove(&DataKey::PendingUpgrade);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.events().publish(
             (Symbol::new(&env, "upgrade_executed"),),
             (new_wasm_hash.clone(), approvals),
@@ -1620,6 +1893,86 @@ impl FantasyXIEscrow {
         Ok(())
     }
 
+    /// Winner claims prizes across multiple settled leagues in one atomic transaction.
+    /// All leagues are validated before any token transfer so a bad entry aborts the
+    /// whole batch without partially claiming the winner's other prizes.
+    pub fn claim_prizes(
+        env: Env,
+        winner: Address,
+        league_ids: Vec<u64>,
+    ) -> Result<u32, EscrowError> {
+        Self::ensure_operational(&env)?;
+        winner.require_auth();
+
+        let count = league_ids.len();
+        if count == 0 {
+            return Err(EscrowError::EmptyBatch);
+        }
+        if count > MAX_BATCH_CLAIM_LEAGUES {
+            return Err(EscrowError::InvalidBatchConfig);
+        }
+
+        for (index, league_id) in league_ids.iter().enumerate() {
+            for (other_index, other_id) in league_ids.iter().enumerate() {
+                if index < other_index && league_id == other_id {
+                    return Err(EscrowError::InvalidBatchConfig);
+                }
+            }
+        }
+
+        for league_id in league_ids.iter() {
+            if Self::is_league_frozen_internal(&env, league_id) {
+                return Err(EscrowError::ContractPaused);
+            }
+            Self::check_settlement_claim_ready(&env, league_id)?;
+
+            let claim_key = DataKey::ClaimablePrize(league_id, winner.clone());
+            if !env.storage().persistent().has(&claim_key) {
+                return Err(EscrowError::NoClaimablePrize);
+            }
+            if !env.storage().persistent().has(&DataKey::League(league_id)) {
+                return Err(EscrowError::LeagueNotFound);
+            }
+        }
+
+        for league_id in league_ids.iter() {
+            let claim_key = DataKey::ClaimablePrize(league_id, winner.clone());
+            let amount: i128 = env
+                .storage()
+                .persistent()
+                .get(&claim_key)
+                .ok_or(EscrowError::NoClaimablePrize)?;
+
+            let league_key = DataKey::League(league_id);
+            let league: LeagueState = env
+                .storage()
+                .persistent()
+                .get(&league_key)
+                .ok_or(EscrowError::LeagueNotFound)?;
+
+            env.storage().persistent().extend_ttl(
+                &league_key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+
+            let token_client = token::Client::new(&env, &league.asset);
+            token_client.transfer(&env.current_contract_address(), &winner, &amount);
+
+            env.storage().persistent().remove(&claim_key);
+
+            env.events().publish(
+                (symbol_short!("claimed"), league_id),
+                (winner.clone(), amount),
+            );
+        }
+
+        env.events()
+            .publish((symbol_short!("batch_clm"), winner), (league_ids, count));
+
+        Ok(count)
+    }
+
     /// Admin settles the league using an off-chain computed Merkle root.
     /// This stores a 32-byte cryptographic root on-chain, enabling winners
     /// to claim their prizes individually with Merkle branch proofs.
@@ -1669,11 +2022,15 @@ impl FantasyXIEscrow {
 
         let token_client = token::Client::new(&env, &league.asset);
         if platform_fee > 0 {
-            token_client.transfer(
-                &env.current_contract_address(),
-                &platform_treasury,
-                &platform_fee,
-            );
+            if platform_treasury == env.current_contract_address() {
+                Self::credit_treasury_reserve_internal(&env, &league.asset, platform_fee);
+            } else {
+                token_client.transfer(
+                    &env.current_contract_address(),
+                    &platform_treasury,
+                    &platform_fee,
+                );
+            }
         }
 
         let root_key = DataKey::MerkleRoot(league_id);
@@ -2628,6 +2985,12 @@ impl FantasyXIEscrow {
             return Err(EscrowError::NotAuthorized);
         }
 
+        // Assets with a tracked platform-fee reserve must use the treasury
+        // withdrawal workflow so epoch caps and encumbrances cannot be bypassed.
+        if Self::is_treasury_asset_tracked(&env, &asset) {
+            return Err(EscrowError::TreasuryWorkflowRequired);
+        }
+
         let key = DataKey::TimelockProposal(proposal_id);
         if env.storage().persistent().has(&key) {
             return Err(EscrowError::AlreadyInitialized);
@@ -2755,6 +3118,11 @@ impl FantasyXIEscrow {
             return Err(EscrowError::InvalidMultisig);
         }
 
+        // Block legacy fee withdrawals from draining a tracked treasury reserve.
+        if Self::is_treasury_asset_tracked(&env, &proposal.asset) {
+            return Err(EscrowError::TreasuryWorkflowRequired);
+        }
+
         let client = token::Client::new(&env, &proposal.asset);
         client.transfer(
             &env.current_contract_address(),
@@ -2782,6 +3150,507 @@ impl FantasyXIEscrow {
     pub fn get_timelock_proposal(env: Env, proposal_id: u64) -> Option<TimelockProposal> {
         let key = DataKey::TimelockProposal(proposal_id);
         env.storage().persistent().get(&key)
+    }
+
+    fn treasury_config_or_default(env: &Env) -> TreasuryConfig {
+        env.storage()
+            .instance()
+            .get(&DataKey::TreasuryConfig)
+            .unwrap_or(TreasuryConfig {
+                epoch_duration_ledgers: DEFAULT_TREASURY_EPOCH_LEDGERS,
+                max_withdrawal_bps: MAX_TREASURY_WITHDRAWAL_BPS,
+            })
+    }
+
+    fn treasury_reserve_internal(env: &Env, asset: &Address) -> i128 {
+        let key = DataKey::TreasuryReserve(asset.clone());
+        let value: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        if value != 0 {
+            env.storage().persistent().extend_ttl(
+                &key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+        }
+        value
+    }
+
+    fn is_treasury_asset_tracked(env: &Env, asset: &Address) -> bool {
+        env.storage()
+            .persistent()
+            .has(&DataKey::TreasuryReserve(asset.clone()))
+    }
+
+    fn set_treasury_reserve_internal(env: &Env, asset: &Address, amount: i128) {
+        let key = DataKey::TreasuryReserve(asset.clone());
+        env.storage().persistent().set(&key, &amount);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+    }
+
+    fn treasury_encumbered_internal(env: &Env, asset: &Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::TreasuryEncumbered(asset.clone()))
+            .unwrap_or(0)
+    }
+
+    fn set_treasury_encumbered_internal(env: &Env, asset: &Address, amount: i128) {
+        let key = DataKey::TreasuryEncumbered(asset.clone());
+        env.storage().persistent().set(&key, &amount);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+    }
+
+    fn treasury_epoch_for(env: &Env, duration: u32) -> u64 {
+        let safe_duration = if duration == 0 {
+            DEFAULT_TREASURY_EPOCH_LEDGERS
+        } else {
+            duration
+        };
+        (env.ledger().sequence() as u64) / (safe_duration as u64)
+    }
+
+    fn treasury_epoch_spent_internal(env: &Env, asset: &Address, epoch: u64) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::TreasuryEpochSpent(asset.clone(), epoch))
+            .unwrap_or(0)
+    }
+
+    fn treasury_epoch_cap_internal(
+        env: &Env,
+        asset: &Address,
+        config: &TreasuryConfig,
+        reserve: i128,
+    ) -> i128 {
+        let bps_cap = reserve.saturating_mul(config.max_withdrawal_bps as i128) / 10_000;
+        match env
+            .storage()
+            .persistent()
+            .get::<_, i128>(&DataKey::TreasuryEpochLimit(asset.clone()))
+        {
+            Some(limit) if limit < bps_cap => limit,
+            _ => bps_cap,
+        }
+    }
+
+    fn credit_treasury_reserve_internal(env: &Env, asset: &Address, amount: i128) {
+        if amount <= 0 {
+            return;
+        }
+        let updated = Self::treasury_reserve_internal(env, asset).saturating_add(amount);
+        Self::set_treasury_reserve_internal(env, asset, updated);
+        env.events().publish(
+            (Symbol::new(env, "TreasuryFeeAccrued"), asset.clone()),
+            amount,
+        );
+    }
+
+    /// Configures epoch duration and the maximum proportion of the treasury
+    /// reserve that may be withdrawn per epoch. Bounded by signer quorum.
+    pub fn set_treasury_config(
+        env: Env,
+        approvals: Vec<Address>,
+        epoch_duration_ledgers: u32,
+        max_withdrawal_bps: u32,
+    ) -> Result<(), EscrowError> {
+        Self::authorize_signers(&env, &approvals)?;
+        if epoch_duration_ledgers == 0
+            || epoch_duration_ledgers > MAX_TREASURY_EPOCH_LEDGERS
+            || max_withdrawal_bps > MAX_TREASURY_WITHDRAWAL_BPS
+        {
+            return Err(EscrowError::InvalidTreasuryConfig);
+        }
+
+        env.storage().instance().set(
+            &DataKey::TreasuryConfig,
+            &TreasuryConfig {
+                epoch_duration_ledgers,
+                max_withdrawal_bps,
+            },
+        );
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+        env.events().publish(
+            (Symbol::new(&env, "TreasuryConfigSet"),),
+            (epoch_duration_ledgers, max_withdrawal_bps),
+        );
+        Ok(())
+    }
+
+    /// Returns the active treasury configuration or its safe defaults.
+    pub fn get_treasury_config(env: Env) -> TreasuryConfig {
+        Self::treasury_config_or_default(&env)
+    }
+
+    /// Sets an absolute per-epoch withdrawal cap for a treasury asset.
+    pub fn set_treasury_epoch_limit(
+        env: Env,
+        approvals: Vec<Address>,
+        asset: Address,
+        limit: i128,
+    ) -> Result<(), EscrowError> {
+        Self::authorize_signers(&env, &approvals)?;
+        if limit <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+        let key = DataKey::TreasuryEpochLimit(asset.clone());
+        env.storage().persistent().set(&key, &limit);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+        env.events()
+            .publish((Symbol::new(&env, "TreasuryEpochLimitSet"), asset), limit);
+        Ok(())
+    }
+
+    /// Removes a previously configured absolute per-epoch withdrawal cap.
+    pub fn clear_treasury_epoch_limit(
+        env: Env,
+        approvals: Vec<Address>,
+        asset: Address,
+    ) -> Result<(), EscrowError> {
+        Self::authorize_signers(&env, &approvals)?;
+        env.storage()
+            .persistent()
+            .remove(&DataKey::TreasuryEpochLimit(asset.clone()));
+        env.events().publish(
+            (Symbol::new(&env, "TreasuryEpochLimitCleared"), asset),
+            0i128,
+        );
+        Ok(())
+    }
+
+    pub fn get_treasury_epoch_limit(env: Env, asset: Address) -> Option<i128> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::TreasuryEpochLimit(asset))
+    }
+
+    /// Returns the withdrawable platform fee reserve tracked for an asset.
+    pub fn get_treasury_reserve(env: Env, asset: Address) -> i128 {
+        Self::treasury_reserve_internal(&env, &asset)
+    }
+
+    /// Returns the total amount reserved by pending treasury proposals.
+    pub fn get_treasury_encumbered(env: Env, asset: Address) -> i128 {
+        Self::treasury_encumbered_internal(&env, &asset)
+    }
+
+    /// Returns the current treasury epoch number.
+    pub fn get_treasury_epoch(env: Env) -> u64 {
+        let config = Self::treasury_config_or_default(&env);
+        Self::treasury_epoch_for(&env, config.epoch_duration_ledgers)
+    }
+
+    /// Returns the amount withdrawn from the treasury in the current epoch.
+    pub fn get_treasury_epoch_spent(env: Env, asset: Address) -> i128 {
+        let config = Self::treasury_config_or_default(&env);
+        let epoch = Self::treasury_epoch_for(&env, config.epoch_duration_ledgers);
+        let key = DataKey::TreasuryEpochSpent(asset.clone(), epoch);
+        let value: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        if value != 0 {
+            env.storage().persistent().extend_ttl(
+                &key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+        }
+        value
+    }
+
+    pub fn get_treasury_withdrawal(env: Env, proposal_id: u64) -> Option<TreasuryWithdrawal> {
+        let key = DataKey::TreasuryWithdrawal(proposal_id);
+        let proposal: Option<TreasuryWithdrawal> = env.storage().persistent().get(&key);
+        if proposal.is_some() {
+            env.storage().persistent().extend_ttl(
+                &key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+        }
+        proposal
+    }
+
+    /// Proposes a withdrawal from the tracked platform fee reserve. The proposal
+    /// is immediately encumbered, starts a 48 hour timelock, and counts the
+    /// proposer as the first multisig approval.
+    pub fn propose_treasury_withdrawal(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+        destination: Address,
+        asset: Address,
+        amount: i128,
+    ) -> Result<(), EscrowError> {
+        caller.require_auth();
+        if amount <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+
+        let admin_config: AdminConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminConfig)
+            .ok_or(EscrowError::NotInitialized)?;
+        if !admin_config.signers.contains(&caller) {
+            return Err(EscrowError::NotAuthorized);
+        }
+
+        let key = DataKey::TreasuryWithdrawal(proposal_id);
+        if env.storage().persistent().has(&key) {
+            return Err(EscrowError::AlreadyProposed);
+        }
+
+        let reserve = Self::treasury_reserve_internal(&env, &asset);
+        if reserve < amount {
+            return Err(EscrowError::InsufficientTreasuryReserve);
+        }
+        let encumbered = Self::treasury_encumbered_internal(&env, &asset);
+        let available = reserve.saturating_sub(encumbered);
+        if available < amount {
+            return Err(EscrowError::InsufficientTreasuryReserve);
+        }
+
+        let config = Self::treasury_config_or_default(&env);
+        let epoch = Self::treasury_epoch_for(&env, config.epoch_duration_ledgers);
+        let spent = Self::treasury_epoch_spent_internal(&env, &asset, epoch);
+        let epoch_cap = Self::treasury_epoch_cap_internal(&env, &asset, &config, reserve);
+        if spent.saturating_add(amount) > epoch_cap {
+            return Err(EscrowError::TreasuryEpochLimitExceeded);
+        }
+
+        let current_ledger = env.ledger().sequence();
+        let unlock_ledger = current_ledger.saturating_add(TIMELOCK_DELAY_LEDGERS);
+        let mut approvals = Vec::new(&env);
+        approvals.push_back(caller.clone());
+        let proposal = TreasuryWithdrawal {
+            id: proposal_id,
+            proposer: caller,
+            destination: destination.clone(),
+            asset: asset.clone(),
+            amount,
+            created_ledger: current_ledger,
+            unlock_ledger,
+            approvals,
+            cancelled: false,
+            executed: false,
+        };
+
+        env.storage().persistent().set(&key, &proposal);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+        Self::set_treasury_encumbered_internal(&env, &asset, encumbered.saturating_add(amount));
+        env.events().publish(
+            (Symbol::new(&env, "TreasuryWithdrawalProposed"), proposal_id),
+            (destination, amount, unlock_ledger),
+        );
+        Ok(())
+    }
+
+    /// Adds a configured signer approval to a treasury withdrawal proposal.
+    pub fn approve_treasury_withdrawal(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+    ) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let admin_config: AdminConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminConfig)
+            .ok_or(EscrowError::NotInitialized)?;
+        if !admin_config.signers.contains(&caller) {
+            return Err(EscrowError::NotAuthorized);
+        }
+
+        let key = DataKey::TreasuryWithdrawal(proposal_id);
+        let mut proposal: TreasuryWithdrawal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(EscrowError::ProposalNotFound)?;
+        if proposal.executed {
+            return Err(EscrowError::TreasuryProposalExecuted);
+        }
+        if proposal.cancelled {
+            return Err(EscrowError::TreasuryProposalCancelled);
+        }
+        if proposal.approvals.contains(&caller) {
+            return Err(EscrowError::AlreadyApproved);
+        }
+
+        proposal.approvals.push_back(caller.clone());
+        env.storage().persistent().set(&key, &proposal);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+        env.events().publish(
+            (Symbol::new(&env, "TreasuryWithdrawalApproved"), proposal_id),
+            caller,
+        );
+        Ok(())
+    }
+
+    /// Cancels a pending treasury withdrawal and releases its encumbrance.
+    pub fn cancel_treasury_withdrawal(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+    ) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let admin_config: AdminConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminConfig)
+            .ok_or(EscrowError::NotInitialized)?;
+        if !admin_config.signers.contains(&caller) {
+            return Err(EscrowError::NotAuthorized);
+        }
+
+        let key = DataKey::TreasuryWithdrawal(proposal_id);
+        let mut proposal: TreasuryWithdrawal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(EscrowError::ProposalNotFound)?;
+        if proposal.executed {
+            return Err(EscrowError::TreasuryProposalExecuted);
+        }
+        if proposal.cancelled {
+            return Err(EscrowError::TreasuryProposalCancelled);
+        }
+
+        proposal.cancelled = true;
+        env.storage().persistent().set(&key, &proposal);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+        let encumbered = Self::treasury_encumbered_internal(&env, &proposal.asset);
+        Self::set_treasury_encumbered_internal(
+            &env,
+            &proposal.asset,
+            encumbered.saturating_sub(proposal.amount),
+        );
+        env.events().publish(
+            (
+                Symbol::new(&env, "TreasuryWithdrawalCancelled"),
+                proposal_id,
+            ),
+            caller,
+        );
+        Ok(())
+    }
+
+    /// Executes an approved treasury withdrawal after the timelock and enforces
+    /// both the multisig threshold and the per-epoch reserve cap.
+    pub fn execute_treasury_withdrawal(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+    ) -> Result<(), EscrowError> {
+        caller.require_auth();
+        let admin_config: AdminConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::AdminConfig)
+            .ok_or(EscrowError::NotInitialized)?;
+        if !admin_config.signers.contains(&caller) {
+            return Err(EscrowError::NotAuthorized);
+        }
+
+        let key = DataKey::TreasuryWithdrawal(proposal_id);
+        let mut proposal: TreasuryWithdrawal = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(EscrowError::ProposalNotFound)?;
+        if proposal.executed {
+            return Err(EscrowError::TreasuryProposalExecuted);
+        }
+        if proposal.cancelled {
+            return Err(EscrowError::TreasuryProposalCancelled);
+        }
+        if env.ledger().sequence() < proposal.unlock_ledger {
+            return Err(EscrowError::TimelockActive);
+        }
+        Self::ensure_operational(&env)?;
+
+        let required_threshold = if admin_config.signers.len() >= 2 && admin_config.threshold < 2 {
+            2
+        } else {
+            admin_config.threshold
+        };
+        if proposal.approvals.len() < required_threshold {
+            return Err(EscrowError::InvalidMultisig);
+        }
+
+        let asset = proposal.asset.clone();
+        let reserve = Self::treasury_reserve_internal(&env, &asset);
+        let encumbered = Self::treasury_encumbered_internal(&env, &asset);
+        if reserve < proposal.amount || encumbered < proposal.amount {
+            return Err(EscrowError::InsufficientTreasuryReserve);
+        }
+
+        let config = Self::treasury_config_or_default(&env);
+        let epoch = Self::treasury_epoch_for(&env, config.epoch_duration_ledgers);
+        let spent_key = DataKey::TreasuryEpochSpent(asset.clone(), epoch);
+        let spent: i128 = env.storage().persistent().get(&spent_key).unwrap_or(0);
+        let epoch_cap = Self::treasury_epoch_cap_internal(&env, &asset, &config, reserve);
+        if proposal.amount > epoch_cap || spent.saturating_add(proposal.amount) > epoch_cap {
+            return Err(EscrowError::TreasuryEpochLimitExceeded);
+        }
+
+        Self::set_treasury_reserve_internal(&env, &asset, reserve.saturating_sub(proposal.amount));
+        Self::set_treasury_encumbered_internal(
+            &env,
+            &asset,
+            encumbered.saturating_sub(proposal.amount),
+        );
+        env.storage()
+            .persistent()
+            .set(&spent_key, &spent.saturating_add(proposal.amount));
+        env.storage().persistent().extend_ttl(
+            &spent_key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+
+        proposal.executed = true;
+        env.storage().persistent().set(&key, &proposal);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+
+        token::Client::new(&env, &asset).transfer(
+            &env.current_contract_address(),
+            &proposal.destination,
+            &proposal.amount,
+        );
+        env.events().publish(
+            (Symbol::new(&env, "TreasuryWithdrawalExecuted"), proposal_id),
+            (proposal.destination.clone(), proposal.amount),
+        );
+        Ok(())
     }
 
     /// Proposes an emergency circuit breaker pause or unpause action.
@@ -3150,6 +4019,95 @@ impl FantasyXIEscrow {
             preimage_secret,
         )
     }
+
+    /// Configures the optional DeFi vault used to route idle season escrow funds.
+    /// Disabled by default; enabling requires a non-zero vault address.
+    pub fn configure_yield_adapter(
+        env: Env,
+        admin: Address,
+        vault: Option<Address>,
+        reserve_bps: u32,
+        enabled: bool,
+    ) -> Result<(), YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        yield_escrow::configure_yield_adapter(&env, vault, reserve_bps, enabled)
+    }
+
+    pub fn get_yield_adapter_config(env: Env) -> Option<YieldAdapterConfig> {
+        yield_escrow::get_yield_adapter_config(&env)
+    }
+
+    pub fn open_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        asset: Address,
+    ) -> Result<(), YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        yield_escrow::open_yield_season(&env, season_id, asset)
+    }
+
+    pub fn fund_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        amount: i128,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::fund_yield_season(&env, &admin, season_id, amount)
+    }
+
+    pub fn rebalance_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::rebalance_yield_season(&env, season_id)
+    }
+
+    pub fn recall_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        amount: i128,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::recall_yield_season(&env, season_id, amount)
+    }
+
+    pub fn sweep_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        destination: Address,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::sweep_yield_season(&env, season_id, destination)
+    }
+
+    pub fn close_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        destination: Address,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::close_yield_season(&env, season_id, destination)
+    }
+
+    pub fn get_yield_season(env: Env, season_id: u64) -> Option<YieldSeasonState> {
+        yield_escrow::get_yield_season(&env, season_id)
+    }
+
+    pub fn get_yield_position_value(env: Env, season_id: u64) -> Result<i128, YieldEscrowError> {
+        yield_escrow::get_yield_position_value(&env, season_id)
+    }
 }
 
 impl FantasyXIEscrow {
@@ -3266,6 +4224,125 @@ mod test {
         // Double settlement must fail
         let result = client.try_settle(&admin, &200, &winners, &treasury, &5_000_000);
         assert_eq!(result, Err(Ok(EscrowError::AlreadySettled)));
+    }
+
+    #[test]
+    fn test_batch_claim_prizes_across_multiple_leagues() {
+        let (env, admin, token_addr, client) = setup_test();
+        let token_admin_client = token::StellarAssetClient::new(&env, &token_addr);
+        let token_client = token::Client::new(&env, &token_addr);
+        let winner = Address::generate(&env);
+        let loser = Address::generate(&env);
+        let treasury = Address::generate(&env);
+
+        token_admin_client.mint(&winner, &50_000_000);
+        token_admin_client.mint(&loser, &100_000_000);
+
+        client.create_league(&admin, &501, &50_000_000, &token_addr);
+        client.create_league(&admin, &502, &100_000_000, &token_addr);
+        client.deposit(&winner, &501);
+        client.deposit(&loser, &502);
+
+        let winners_501 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 47_500_000,
+            },
+        ];
+        let winners_502 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 95_000_000,
+            },
+        ];
+        client.settle(&admin, &501, &winners_501, &treasury, &2_500_000);
+        client.settle(&admin, &502, &winners_502, &treasury, &5_000_000);
+
+        let league_ids = vec![&env, 501_u64, 502_u64];
+        let claimed = client.claim_prizes(&winner, &league_ids);
+        assert_eq!(claimed, 2);
+        assert_eq!(token_client.balance(&winner), 142_500_000);
+        assert_eq!(client.get_prize_pool(&501), 50_000_000);
+
+        // Claim keys are consumed; re-running the batch must fail.
+        assert_eq!(
+            client.try_claim_prizes(&winner, &league_ids),
+            Err(Ok(EscrowError::NoClaimablePrize))
+        );
+        assert_eq!(token_client.balance(&winner), 142_500_000);
+    }
+
+    #[test]
+    fn test_batch_claim_prizes_rejects_invalid_batches_atomically() {
+        let (env, admin, token_addr, client) = setup_test();
+        let token_admin_client = token::StellarAssetClient::new(&env, &token_addr);
+        let token_client = token::Client::new(&env, &token_addr);
+        let winner = Address::generate(&env);
+        let loser = Address::generate(&env);
+        let treasury = Address::generate(&env);
+
+        token_admin_client.mint(&winner, &50_000_000);
+        token_admin_client.mint(&loser, &100_000_000);
+        client.create_league(&admin, &503, &50_000_000, &token_addr);
+        client.create_league(&admin, &504, &100_000_000, &token_addr);
+        client.deposit(&winner, &503);
+        client.deposit(&loser, &504);
+
+        let winners_503 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 47_500_000,
+            },
+        ];
+        let winners_504 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 95_000_000,
+            },
+        ];
+        client.settle(&admin, &503, &winners_503, &treasury, &2_500_000);
+        client.settle(&admin, &504, &winners_504, &treasury, &5_000_000);
+
+        assert_eq!(
+            client.try_claim_prizes(&winner, &Vec::new(&env)),
+            Err(Ok(EscrowError::EmptyBatch))
+        );
+        assert_eq!(
+            client.try_claim_prizes(&winner, &vec![&env, 503_u64, 503_u64]),
+            Err(Ok(EscrowError::InvalidBatchConfig))
+        );
+        let mut too_many = Vec::new(&env);
+        for id in 0..(MAX_BATCH_CLAIM_LEAGUES + 1) {
+            too_many.push_back(id as u64);
+        }
+        assert_eq!(
+            client.try_claim_prizes(&winner, &too_many),
+            Err(Ok(EscrowError::InvalidBatchConfig))
+        );
+
+        // One missing league aborts the whole batch before any transfer.
+        assert_eq!(
+            client.try_claim_prizes(&winner, &vec![&env, 503_u64, 999_u64]),
+            Err(Ok(EscrowError::NoClaimablePrize))
+        );
+        assert_eq!(token_client.balance(&winner), 0);
+
+        client.pause(&admin);
+        assert_eq!(
+            client.try_claim_prizes(&winner, &vec![&env, 503_u64, 504_u64]),
+            Err(Ok(EscrowError::ContractPaused))
+        );
+        client.unpause(&admin);
+
+        assert_eq!(
+            client.claim_prizes(&winner, &vec![&env, 503_u64, 504_u64]),
+            2
+        );
+        assert_eq!(token_client.balance(&winner), 142_500_000);
     }
 
     #[test]
@@ -4707,5 +5784,218 @@ mod test {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn test_upgrade_governance_cancel_and_execution_history() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let signer_one = Address::generate(&env);
+        let signer_two = Address::generate(&env);
+        let signer_three = Address::generate(&env);
+        let contract_id = env.register(FantasyXIEscrow, ());
+        let client = FantasyXIEscrowClient::new(&env, &contract_id);
+
+        let signers = vec![
+            &env,
+            signer_one.clone(),
+            signer_two.clone(),
+            signer_three.clone(),
+        ];
+        client.initialize_multisig(&signers, &2);
+
+        let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
+        assert_eq!(
+            client.try_propose_upgrade(&signer_one, &zero_hash),
+            Err(Ok(EscrowError::InvalidUpgradeHash))
+        );
+
+        env.ledger().with_mut(|li| {
+            li.min_persistent_entry_ttl = 2 * UPGRADE_TIMELOCK_LEDGERS;
+        });
+        let new_wasm_hash = env.deployer().upload_contract_wasm(release_wasm());
+
+        client.propose_upgrade(&signer_one, &new_wasm_hash);
+        let proposed = client.get_upgrade_governance().unwrap();
+        assert_eq!(proposed.proposer, signer_one);
+        assert_eq!(proposed.approvals.len(), 1);
+        assert!(!proposed.cancelled);
+        assert!(!proposed.executed);
+        assert_eq!(
+            client.get_upgrade_timelock_ledgers(),
+            UPGRADE_TIMELOCK_LEDGERS
+        );
+
+        client.approve_upgrade(&signer_two, &new_wasm_hash);
+        assert_eq!(client.get_upgrade_governance().unwrap().approvals.len(), 2);
+        assert_eq!(
+            client.try_approve_upgrade(&signer_two, &new_wasm_hash),
+            Err(Ok(EscrowError::AlreadyApproved))
+        );
+
+        client.cancel_upgrade(&signer_two, &new_wasm_hash);
+        assert!(client.get_pending_upgrade().is_none());
+        assert!(client.get_upgrade_governance().unwrap().cancelled);
+        let quorum = vec![&env, signer_one.clone(), signer_two.clone()];
+        assert_eq!(
+            client.try_upgrade(&quorum, &new_wasm_hash),
+            Err(Ok(EscrowError::UpgradeCancelled))
+        );
+
+        client.propose_upgrade(&signer_one, &new_wasm_hash);
+        client.approve_upgrade(&signer_two, &new_wasm_hash);
+        assert_eq!(
+            client.try_upgrade(&quorum, &new_wasm_hash),
+            Err(Ok(EscrowError::TimelockActive))
+        );
+
+        env.ledger().with_mut(|li| {
+            li.sequence_number += UPGRADE_TIMELOCK_LEDGERS;
+        });
+        let single_approval = vec![&env, signer_one.clone()];
+        assert_eq!(
+            client.try_upgrade(&single_approval, &new_wasm_hash),
+            Err(Ok(EscrowError::InvalidMultisig))
+        );
+
+        client.upgrade(&quorum, &new_wasm_hash);
+        let executed_ledger = env.ledger().sequence();
+        assert_eq!(client.get_upgrade_execution_count(), 1);
+        let execution = client.get_upgrade_execution(&1).unwrap();
+        assert_eq!(execution.wasm_hash, new_wasm_hash);
+        assert_eq!(execution.proposer, signer_one);
+        assert_eq!(execution.executed_ledger, executed_ledger);
+        let governance = client.get_upgrade_governance().unwrap();
+        assert!(governance.executed);
+        assert_eq!(governance.executed_ledger, executed_ledger);
+        assert!(client.get_pending_upgrade().is_none());
+    }
+
+    #[test]
+    fn test_treasury_reserve_multisig_withdrawal_workflow() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let signer_one = Address::generate(&env);
+        let signer_two = Address::generate(&env);
+        let signer_three = Address::generate(&env);
+        let user = Address::generate(&env);
+        let destination = Address::generate(&env);
+
+        let token_admin = Address::generate(&env);
+        let token_contract = env.register_stellar_asset_contract_v2(token_admin);
+        let token_addr = token_contract.address();
+        let token_admin_client = token::StellarAssetClient::new(&env, &token_addr);
+        let contract_id = env.register(FantasyXIEscrow, ());
+        let client = FantasyXIEscrowClient::new(&env, &contract_id);
+
+        let signers = vec![
+            &env,
+            signer_one.clone(),
+            signer_two.clone(),
+            signer_three.clone(),
+        ];
+        client.initialize_multisig(&signers, &2);
+        let approvals = vec![&env, signer_one.clone(), signer_two.clone()];
+
+        token_admin_client.mint(&user, &100_000_000);
+        client.create_league(&signer_one, &901, &50_000_000, &token_addr);
+        client.deposit(&user, &901);
+        let winners = vec![
+            &env,
+            WinnerPayout {
+                winner: user.clone(),
+                amount: 47_500_000,
+            },
+        ];
+        client.settle_with_multisig(&approvals, &901, &winners, &contract_id, &2_500_000);
+
+        assert_eq!(client.get_treasury_reserve(&token_addr), 2_500_000);
+        assert_eq!(
+            client.try_set_treasury_config(&approvals, &0, &5_000),
+            Err(Ok(EscrowError::InvalidTreasuryConfig))
+        );
+        client.set_treasury_config(&approvals, &DEFAULT_TREASURY_EPOCH_LEDGERS, &5_000);
+        assert_eq!(client.get_treasury_config().max_withdrawal_bps, 5_000);
+        client.set_treasury_config(&approvals, &DEFAULT_TREASURY_EPOCH_LEDGERS, &10_000);
+
+        client.set_treasury_epoch_limit(&approvals, &token_addr, &1_250_000);
+        assert_eq!(
+            client.get_treasury_epoch_limit(&token_addr),
+            Some(1_250_000)
+        );
+        client.clear_treasury_epoch_limit(&approvals, &token_addr);
+        assert_eq!(client.get_treasury_epoch_limit(&token_addr), None);
+
+        assert_eq!(
+            client
+                .try_propose_fee_withdrawal(&signer_one, &7, &destination, &token_addr, &100_000,),
+            Err(Ok(EscrowError::TreasuryWorkflowRequired))
+        );
+
+        client.propose_treasury_withdrawal(&signer_one, &1, &destination, &token_addr, &1_000_000);
+        assert_eq!(client.get_treasury_encumbered(&token_addr), 1_000_000);
+        let proposal = client.get_treasury_withdrawal(&1).unwrap();
+        assert_eq!(proposal.amount, 1_000_000);
+        assert_eq!(proposal.approvals.len(), 1);
+        assert_eq!(
+            client.try_propose_treasury_withdrawal(
+                &signer_one,
+                &1,
+                &destination,
+                &token_addr,
+                &100_000,
+            ),
+            Err(Ok(EscrowError::AlreadyProposed))
+        );
+        assert_eq!(
+            client.try_execute_treasury_withdrawal(&signer_one, &1),
+            Err(Ok(EscrowError::TimelockActive))
+        );
+
+        env.ledger().with_mut(|li| {
+            li.sequence_number += TIMELOCK_DELAY_LEDGERS + 1;
+        });
+        assert_eq!(
+            client.try_execute_treasury_withdrawal(&signer_one, &1),
+            Err(Ok(EscrowError::InvalidMultisig))
+        );
+
+        client.approve_treasury_withdrawal(&signer_two, &1);
+        assert_eq!(
+            client.try_approve_treasury_withdrawal(&signer_two, &1),
+            Err(Ok(EscrowError::AlreadyApproved))
+        );
+        client.execute_treasury_withdrawal(&signer_one, &1);
+
+        let token_client = token::Client::new(&env, &token_addr);
+        assert_eq!(token_client.balance(&destination), 1_000_000);
+        assert_eq!(client.get_treasury_reserve(&token_addr), 1_500_000);
+        assert_eq!(client.get_treasury_encumbered(&token_addr), 0);
+        assert_eq!(client.get_treasury_epoch_spent(&token_addr), 1_000_000);
+        assert!(client.get_treasury_withdrawal(&1).unwrap().executed);
+        assert_eq!(
+            client.try_execute_treasury_withdrawal(&signer_one, &1),
+            Err(Ok(EscrowError::TreasuryProposalExecuted))
+        );
+
+        assert_eq!(
+            client.try_propose_treasury_withdrawal(
+                &signer_one,
+                &2,
+                &destination,
+                &token_addr,
+                &1_000_000,
+            ),
+            Err(Ok(EscrowError::TreasuryEpochLimitExceeded))
+        );
+        client.propose_treasury_withdrawal(&signer_one, &2, &destination, &token_addr, &400_000);
+        client.cancel_treasury_withdrawal(&signer_two, &2);
+        assert_eq!(client.get_treasury_encumbered(&token_addr), 0);
+        assert_eq!(
+            client.try_approve_treasury_withdrawal(&signer_two, &2),
+            Err(Ok(EscrowError::TreasuryProposalCancelled))
+        );
     }
 }

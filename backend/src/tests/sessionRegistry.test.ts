@@ -182,3 +182,45 @@ describe("Active Session Registry & Device Fingerprinting (Issue #342)", () => {
     assert.match(jsonSent?.message, /Session has been revoked or expired/);
   });
 });
+
+describe("Sliding session expiration (Issue #439)", () => {
+  beforeEach(() => {
+    sessionRegistryService.clearAll();
+  });
+
+  it("renews expiresAt when an idle session is validated", async () => {
+    const session = await sessionRegistryService.createSession(
+      "slide-user",
+      { ip: "10.0.0.9", userAgent: "TestAgent" },
+      600,
+    );
+    const originalExpiry = session.expiresAt.getTime();
+    // Simulate 10 minutes of inactivity
+    session.lastActiveAt = new Date(Date.now() - 10 * 60_000);
+
+    assert.equal(await sessionRegistryService.isSessionValid(session.id, "slide-user"), true);
+    assert.ok(session.expiresAt.getTime() > originalExpiry, "expiry must slide forward");
+    assert.ok(Date.now() - session.lastActiveAt.getTime() < 5_000);
+  });
+
+  it("does not renew a recently active session", async () => {
+    const session = await sessionRegistryService.createSession(
+      "slide-user-2",
+      { ip: "10.0.0.10", userAgent: "TestAgent" },
+      600,
+    );
+    const originalExpiry = session.expiresAt.getTime();
+    assert.equal(await sessionRegistryService.isSessionValid(session.id, "slide-user-2"), true);
+    assert.equal(session.expiresAt.getTime(), originalExpiry);
+  });
+
+  it("rejects a session after revocation even when cached in L1", async () => {
+    const session = await sessionRegistryService.createSession(
+      "slide-user-3",
+      { ip: "10.0.0.11", userAgent: "TestAgent" },
+    );
+    assert.equal(await sessionRegistryService.isSessionValid(session.id, "slide-user-3"), true);
+    await sessionRegistryService.revokeSession(session.id);
+    assert.equal(await sessionRegistryService.isSessionValid(session.id, "slide-user-3"), false);
+  });
+});

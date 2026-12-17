@@ -89,6 +89,25 @@ export interface WinnerPayoutParam {
   amount: string; // stroops as string e.g. "171000000"
 }
 
+export const MAX_BATCH_CLAIM_LEAGUES = 50;
+export const MAX_YIELD_RESERVE_BPS = 10_000;
+
+export interface OnChainYieldAdapterConfig {
+  enabled: boolean;
+  vault: string | null;
+  reserve_bps: number;
+}
+
+export interface OnChainYieldSeasonState {
+  asset: string;
+  total_principal: bigint;
+  idle_principal: bigint;
+  deployed_principal: bigint;
+  realized_yield: bigint;
+  closed: boolean;
+  opened_at: number;
+}
+
 export interface InvocationResult {
   success: boolean;
   txHash?: string;
@@ -104,6 +123,42 @@ export interface InvocationResult {
   isRetryable?: boolean;
   uncertain?: boolean;
   gasConsumed?: string;
+}
+
+export interface UpgradeGovernanceState {
+  wasm_hash: string;
+  proposer: string;
+  proposed_ledger: number;
+  unlock_ledger: number;
+  approvals: string[];
+  cancelled: boolean;
+  executed: boolean;
+  executed_ledger: number;
+}
+
+export interface UpgradeExecutionState {
+  wasm_hash: string;
+  proposer: string;
+  approvals: string[];
+  executed_ledger: number;
+}
+
+export interface TreasuryConfigState {
+  epoch_duration_ledgers: number;
+  max_withdrawal_bps: number;
+}
+
+export interface TreasuryWithdrawalState {
+  id: bigint;
+  proposer: string;
+  destination: string;
+  asset: string;
+  amount: bigint;
+  created_ledger: number;
+  unlock_ledger: number;
+  approvals: string[];
+  cancelled: boolean;
+  executed: boolean;
 }
 
 export type DepositSimulationResult =
@@ -438,12 +493,43 @@ export class SorobanContractClient {
     return nativeToScVal(BigInt(value), { type: "u64" });
   }
 
-  private static i128(value: bigint | string): xdr.ScVal {
+  private static u32(value: number): xdr.ScVal {
+    return nativeToScVal(value, { type: "u32" });
+  }
+
+  private static i128(value: bigint | string | number): xdr.ScVal {
     return nativeToScVal(BigInt(value), { type: "i128" });
+  }
+
+  private static bytesToHex(value: unknown): string {
+    if (value instanceof Uint8Array) {
+      return Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+    return typeof value === "string" ? value : "";
+  }
+
+  private static toBigInt(value: unknown, fallback = 0n): bigint {
+    if (typeof value === "bigint") return value;
+    if (typeof value === "number" || typeof value === "string") {
+      try {
+        return BigInt(value);
+      } catch {
+        return fallback;
+      }
+    }
+    return fallback;
   }
 
   private static address(value: string): xdr.ScVal {
     return new Address(value).toScVal();
+  }
+
+  private static optionalAddress(value?: string | null): xdr.ScVal {
+    return value ? SorobanContractClient.address(value) : xdr.ScVal.scvVoid();
+  }
+
+  private static isSorobanAddress(value: string): boolean {
+    return StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value);
   }
 
   /** WinnerPayout struct -> ScMap with keys in lexicographic order. */
@@ -731,6 +817,308 @@ export class SorobanContractClient {
       approvals,
       nativeToScVal(Buffer.from(wasmHashHex, "hex"), { type: "bytes" }),
     ]);
+  }
+
+  /** Records an approving signer for a pending timelocked upgrade. */
+  public async approveUpgrade(
+    approverSecret: string,
+    wasmHashHex: string
+  ): Promise<InvocationResult> {
+    if (!/^[0-9a-f]{64}$/i.test(wasmHashHex)) {
+      return this.failure("WASM hash must be a 32-byte hexadecimal hash");
+    }
+    return this.invoke(approverSecret, this.escrowContractId, "approve_upgrade", [
+      SorobanContractClient.address(Keypair.fromSecret(approverSecret).publicKey()),
+      nativeToScVal(Buffer.from(wasmHashHex, "hex"), { type: "bytes" }),
+    ]);
+  }
+
+  /** Cancels a pending timelocked upgrade before it can execute. */
+  public async cancelUpgrade(
+    signerSecret: string,
+    wasmHashHex: string
+  ): Promise<InvocationResult> {
+    if (!/^[0-9a-f]{64}$/i.test(wasmHashHex)) {
+      return this.failure("WASM hash must be a 32-byte hexadecimal hash");
+    }
+    return this.invoke(signerSecret, this.escrowContractId, "cancel_upgrade", [
+      SorobanContractClient.address(Keypair.fromSecret(signerSecret).publicKey()),
+      nativeToScVal(Buffer.from(wasmHashHex, "hex"), { type: "bytes" }),
+    ]);
+  }
+
+  /** Reads the explicit lifecycle state of the active or most recent upgrade. */
+  public async getUpgradeGovernance(): Promise<UpgradeGovernanceState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_upgrade_governance", []);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      wasm_hash: SorobanContractClient.bytesToHex(raw.wasm_hash),
+      proposer: String(raw.proposer ?? ""),
+      proposed_ledger: Number(raw.proposed_ledger ?? 0),
+      unlock_ledger: Number(raw.unlock_ledger ?? 0),
+      approvals: Array.isArray(raw.approvals) ? raw.approvals.map(String) : [],
+      cancelled: Boolean(raw.cancelled),
+      executed: Boolean(raw.executed),
+      executed_ledger: Number(raw.executed_ledger ?? 0),
+    };
+  }
+
+  /** Reads the immutable timelock applied to contract upgrades. */
+  public async getUpgradeTimelockLedgers(): Promise<number> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_upgrade_timelock_ledgers",
+      []
+    );
+    if (!result.success) {
+      throw new Error(`get_upgrade_timelock_ledgers read failed: ${result.error}`);
+    }
+    return Number((result.returnValue as number | bigint | undefined) ?? 0);
+  }
+
+  /** Reads the number of upgrades executed by the contract. */
+  public async getUpgradeExecutionCount(): Promise<number> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_upgrade_execution_count",
+      []
+    );
+    if (!result.success) {
+      throw new Error(`get_upgrade_execution_count read failed: ${result.error}`);
+    }
+    return Number((result.returnValue as number | bigint | undefined) ?? 0);
+  }
+
+  /** Reads a 1-indexed upgrade execution history record. */
+  public async getUpgradeExecution(index: number): Promise<UpgradeExecutionState | null> {
+    if (!Number.isInteger(index) || index < 1) return null;
+    const result = await this.simulateView(this.escrowContractId, "get_upgrade_execution", [
+      SorobanContractClient.u32(index),
+    ]);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      wasm_hash: SorobanContractClient.bytesToHex(raw.wasm_hash),
+      proposer: String(raw.proposer ?? ""),
+      approvals: Array.isArray(raw.approvals) ? raw.approvals.map(String) : [],
+      executed_ledger: Number(raw.executed_ledger ?? 0),
+    };
+  }
+
+  /** Configures treasury epoch length and per-epoch withdrawal cap in basis points. */
+  public async setTreasuryConfig(
+    approverSecrets: string[],
+    epochDurationLedgers: number,
+    maxWithdrawalBps: number,
+    requiredThreshold: number
+  ): Promise<InvocationResult> {
+    if (!Number.isInteger(epochDurationLedgers) || epochDurationLedgers <= 0) {
+      return this.failure("Treasury epoch duration must be a positive integer");
+    }
+    if (!Number.isInteger(maxWithdrawalBps) || maxWithdrawalBps < 0 || maxWithdrawalBps > 10_000) {
+      return this.failure("Treasury withdrawal cap must be between 0 and 10000 basis points");
+    }
+    if (requiredThreshold < 1) {
+      return this.failure("Treasury multisig threshold must be at least 1");
+    }
+    const distinctApprovers = new Set(approverSecrets).size;
+    if (distinctApprovers < requiredThreshold) {
+      return this.failure(
+        `Insufficient signatures for treasury config: ${distinctApprovers} of ${requiredThreshold} required signer(s) provided`
+      );
+    }
+    return this.invokeWithMultisig(approverSecrets, "set_treasury_config", (approvals) => [
+      approvals,
+      SorobanContractClient.u32(epochDurationLedgers),
+      SorobanContractClient.u32(maxWithdrawalBps),
+    ]);
+  }
+
+  /** Sets an absolute per-epoch withdrawal cap for a treasury asset. */
+  public async setTreasuryEpochLimit(
+    approverSecrets: string[],
+    asset: string,
+    limitStroops: bigint,
+    requiredThreshold: number
+  ): Promise<InvocationResult> {
+    if (limitStroops <= 0n) {
+      return this.failure("Treasury epoch limit must be greater than zero");
+    }
+    if (requiredThreshold < 1) {
+      return this.failure("Treasury multisig threshold must be at least 1");
+    }
+    const distinctApprovers = new Set(approverSecrets).size;
+    if (distinctApprovers < requiredThreshold) {
+      return this.failure(
+        `Insufficient signatures for treasury limit: ${distinctApprovers} of ${requiredThreshold} required signer(s) provided`
+      );
+    }
+    return this.invokeWithMultisig(approverSecrets, "set_treasury_epoch_limit", (approvals) => [
+      approvals,
+      SorobanContractClient.address(asset),
+      SorobanContractClient.i128(limitStroops),
+    ]);
+  }
+
+  /** Removes a previously configured absolute treasury epoch limit. */
+  public async clearTreasuryEpochLimit(
+    approverSecrets: string[],
+    asset: string,
+    requiredThreshold: number
+  ): Promise<InvocationResult> {
+    if (requiredThreshold < 1) {
+      return this.failure("Treasury multisig threshold must be at least 1");
+    }
+    const distinctApprovers = new Set(approverSecrets).size;
+    if (distinctApprovers < requiredThreshold) {
+      return this.failure(
+        `Insufficient signatures for treasury limit: ${distinctApprovers} of ${requiredThreshold} required signer(s) provided`
+      );
+    }
+    return this.invokeWithMultisig(approverSecrets, "clear_treasury_epoch_limit", (approvals) => [
+      approvals,
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Proposes a timelocked withdrawal from the tracked platform fee reserve. */
+  public async proposeTreasuryWithdrawal(
+    proposerSecret: string,
+    proposalId: number | bigint,
+    destination: string,
+    asset: string,
+    amountStroops: bigint
+  ): Promise<InvocationResult> {
+    if (amountStroops <= 0n) {
+      return this.failure("Treasury withdrawal amount must be greater than zero");
+    }
+    return this.invoke(proposerSecret, this.escrowContractId, "propose_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(proposerSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+      SorobanContractClient.address(destination),
+      SorobanContractClient.address(asset),
+      SorobanContractClient.i128(amountStroops),
+    ]);
+  }
+
+  /** Approves a pending treasury withdrawal as a configured signer. */
+  public async approveTreasuryWithdrawal(
+    approverSecret: string,
+    proposalId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(approverSecret, this.escrowContractId, "approve_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(approverSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+    ]);
+  }
+
+  /** Cancels a pending treasury withdrawal and releases its encumbrance. */
+  public async cancelTreasuryWithdrawal(
+    signerSecret: string,
+    proposalId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(signerSecret, this.escrowContractId, "cancel_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(signerSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+    ]);
+  }
+
+  /** Executes a multisig approved treasury withdrawal after its timelock. */
+  public async executeTreasuryWithdrawal(
+    signerSecret: string,
+    proposalId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(signerSecret, this.escrowContractId, "execute_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(signerSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+    ]);
+  }
+
+  /** Reads the tracked platform fee reserve for an asset. */
+  public async getTreasuryReserve(asset: string): Promise<bigint> {
+    return this.simulateI128OrThrow(this.escrowContractId, "get_treasury_reserve", [
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Reads the amount encumbered by pending treasury withdrawal proposals. */
+  public async getTreasuryEncumbered(asset: string): Promise<bigint> {
+    return this.simulateI128OrThrow(this.escrowContractId, "get_treasury_encumbered", [
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Reads the amount already withdrawn during the current treasury epoch. */
+  public async getTreasuryEpochSpent(asset: string): Promise<bigint> {
+    return this.simulateI128OrThrow(this.escrowContractId, "get_treasury_epoch_spent", [
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Reads the current treasury epoch derived from the configured epoch length. */
+  public async getTreasuryEpoch(): Promise<bigint> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_epoch", []);
+    if (!result.success) {
+      throw new Error(`get_treasury_epoch read failed: ${result.error}`);
+    }
+    return SorobanContractClient.toBigInt(result.returnValue);
+  }
+
+  /** Reads the optional absolute per-epoch withdrawal cap for an asset. */
+  public async getTreasuryEpochLimit(asset: string): Promise<bigint | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_epoch_limit", [
+      SorobanContractClient.address(asset),
+    ]);
+    if (!result.success) {
+      throw new Error(`get_treasury_epoch_limit read failed: ${result.error}`);
+    }
+    if (result.returnValue === undefined || result.returnValue === null) {
+      return null;
+    }
+    return SorobanContractClient.toBigInt(result.returnValue);
+  }
+
+  /** Reads the effective treasury configuration. */
+  public async getTreasuryConfig(): Promise<TreasuryConfigState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_config", []);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      epoch_duration_ledgers: Number(raw.epoch_duration_ledgers ?? 0),
+      max_withdrawal_bps: Number(raw.max_withdrawal_bps ?? 0),
+    };
+  }
+
+  /** Reads a treasury withdrawal proposal by id. */
+  public async getTreasuryWithdrawal(
+    proposalId: number | bigint
+  ): Promise<TreasuryWithdrawalState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_withdrawal", [
+      SorobanContractClient.u64(proposalId),
+    ]);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      id: SorobanContractClient.toBigInt(raw.id),
+      proposer: String(raw.proposer ?? ""),
+      destination: String(raw.destination ?? ""),
+      asset: String(raw.asset ?? ""),
+      amount: SorobanContractClient.toBigInt(raw.amount),
+      created_ledger: Number(raw.created_ledger ?? 0),
+      unlock_ledger: Number(raw.unlock_ledger ?? 0),
+      approvals: Array.isArray(raw.approvals) ? raw.approvals.map(String) : [],
+      cancelled: Boolean(raw.cancelled),
+      executed: Boolean(raw.executed),
+    };
   }
 
   /**
@@ -1090,6 +1478,213 @@ export class SorobanContractClient {
       ],
       beforeSubmit
     );
+  }
+
+  /**
+   * Claim prizes from multiple settled leagues in one Soroban transaction.
+   * Mirrors the contract's atomic `claim_prizes(winner, league_ids)` entrypoint.
+   */
+  public async claimPrizes(
+    claimantSecret: string,
+    claimantPublic: string,
+    leagueIds: Array<number | bigint>,
+    beforeSubmit?: (hash: string, envelope: string) => Promise<void>
+  ): Promise<InvocationResult> {
+    if (leagueIds.length === 0) {
+      return this.failure("At least one league ID is required for a batch claim");
+    }
+    if (leagueIds.length > MAX_BATCH_CLAIM_LEAGUES) {
+      return this.failure(`Batch claim supports at most ${MAX_BATCH_CLAIM_LEAGUES} leagues`);
+    }
+    const normalized: bigint[] = [];
+    for (const leagueId of leagueIds) {
+      if (typeof leagueId === "number" && (!Number.isSafeInteger(leagueId) || leagueId < 0)) {
+        return this.failure("League IDs must be non-negative integers");
+      }
+      const normalizedId = BigInt(leagueId);
+      if (normalizedId < 0n) {
+        return this.failure("League IDs must be non-negative");
+      }
+      normalized.push(normalizedId);
+    }
+    if (new Set(normalized.map((leagueId) => leagueId.toString())).size !== normalized.length) {
+      return this.failure("League IDs must be unique within a batch claim");
+    }
+
+    const leagueIdsScVal = xdr.ScVal.scvVec(
+      normalized.map((leagueId) => SorobanContractClient.u64(leagueId))
+    );
+    return this.invoke(
+      claimantSecret,
+      this.escrowContractId,
+      "claim_prizes",
+      [SorobanContractClient.address(claimantPublic), leagueIdsScVal],
+      beforeSubmit
+    );
+  }
+
+  /**
+   * Configure the optional yield adapter. Passing `enabled=false` keeps season
+   * escrow funds idle, while enabling requires a valid vault address.
+   */
+  public async configureYieldAdapter(
+    adminSecret: string,
+    adminPublic: string,
+    vault: string | null,
+    reserveBps: number,
+    enabled: boolean
+  ): Promise<InvocationResult> {
+    if (!Number.isInteger(reserveBps) || reserveBps < 0 || reserveBps > MAX_YIELD_RESERVE_BPS) {
+      return this.failure(`reserveBps must be an integer between 0 and ${MAX_YIELD_RESERVE_BPS}`);
+    }
+    if (vault !== null && !SorobanContractClient.isSorobanAddress(vault)) {
+      return this.failure("A valid Stellar vault account or contract address is required");
+    }
+    if (enabled && !vault) {
+      return this.failure("A vault address is required when enabling the yield adapter");
+    }
+
+    return this.invoke(adminSecret, this.escrowContractId, "configure_yield_adapter", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.optionalAddress(vault),
+      nativeToScVal(reserveBps, { type: "u32" }),
+      nativeToScVal(enabled, { type: "bool" }),
+    ]);
+  }
+
+  public async getYieldAdapterConfig(): Promise<OnChainYieldAdapterConfig | null> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_yield_adapter_config",
+      []
+    );
+    if (!result.success || !result.returnValue) {
+      return null;
+    }
+    const config = result.returnValue as Record<string, unknown>;
+    return {
+      enabled: Boolean(config.enabled),
+      vault: config.vault ? String(config.vault) : null,
+      reserve_bps: Number(config.reserve_bps),
+    };
+  }
+
+  public async openYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    asset: string
+  ): Promise<InvocationResult> {
+    if (!SorobanContractClient.isSorobanAddress(asset)) {
+      return this.failure("A valid Stellar asset account or contract address is required");
+    }
+    return this.invoke(adminSecret, this.escrowContractId, "open_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  public async fundYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    amount: bigint | string | number
+  ): Promise<InvocationResult> {
+    return this.invoke(adminSecret, this.escrowContractId, "fund_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.i128(amount),
+    ]);
+  }
+
+  public async rebalanceYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(adminSecret, this.escrowContractId, "rebalance_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+    ]);
+  }
+
+  public async recallYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    amount: bigint | string | number
+  ): Promise<InvocationResult> {
+    return this.invoke(adminSecret, this.escrowContractId, "recall_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.i128(amount),
+    ]);
+  }
+
+  public async sweepYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    destination: string
+  ): Promise<InvocationResult> {
+    if (!SorobanContractClient.isSorobanAddress(destination)) {
+      return this.failure("A valid Stellar destination account or contract address is required");
+    }
+    return this.invoke(adminSecret, this.escrowContractId, "sweep_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.address(destination),
+    ]);
+  }
+
+  public async closeYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    destination: string
+  ): Promise<InvocationResult> {
+    if (!SorobanContractClient.isSorobanAddress(destination)) {
+      return this.failure("A valid Stellar destination account or contract address is required");
+    }
+    return this.invoke(adminSecret, this.escrowContractId, "close_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.address(destination),
+    ]);
+  }
+
+  public async getYieldSeason(
+    seasonId: number | bigint
+  ): Promise<OnChainYieldSeasonState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_yield_season", [
+      SorobanContractClient.u64(seasonId),
+    ]);
+    if (!result.success || !result.returnValue) {
+      return null;
+    }
+    const season = result.returnValue as Record<string, unknown>;
+    return {
+      asset: String(season.asset),
+      total_principal: BigInt((season.total_principal as bigint) ?? 0n),
+      idle_principal: BigInt((season.idle_principal as bigint) ?? 0n),
+      deployed_principal: BigInt((season.deployed_principal as bigint) ?? 0n),
+      realized_yield: BigInt((season.realized_yield as bigint) ?? 0n),
+      closed: Boolean(season.closed),
+      opened_at: Number(season.opened_at ?? 0),
+    };
+  }
+
+  public async getYieldPositionValue(seasonId: number | bigint): Promise<bigint> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_yield_position_value",
+      [SorobanContractClient.u64(seasonId)]
+    );
+    if (!result.success) {
+      throw new Error(`Unable to read yield position value: ${result.error ?? "unknown RPC error"}`);
+    }
+    return BigInt((result.returnValue as bigint) ?? 0n);
   }
 
   /**

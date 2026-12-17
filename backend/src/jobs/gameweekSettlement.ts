@@ -10,6 +10,7 @@ import { GAMEWEEK_UPDATED_EVENT } from "../services/events/domainEvents.js";
 import { gameweekOracleService } from "../services/financial/gameweekOracleService.js";
 import { micropaymentChannelService } from "../services/financial/micropaymentChannelService.js";
 import { createGameweekAuditAnchorService } from "../services/financial/gameweekAuditAnchorService.js";
+import { championTrophyService } from "../services/financial/championTrophyService.js";
 import { updateMatchRatings } from "../services/league/matchRatingService.js";
 // Imported for its side effect: subscribes the scoring, free-hit and league
 // settlement handlers to GAMEWEEK_UPDATED_EVENT (issue #118). This job no
@@ -170,6 +171,15 @@ export async function settleGameweek(gameweekId: number): Promise<void> {
   // whole platform (see recalculateClassicStandings for why this replaced a
   // per-league loop).
   await leagueService.recalculateClassicStandings(gameweekId);
+
+  // Queue and attempt Champion Trophy SBT mints for leagues that completed
+  // with this gameweek. Trophy failures are durable and retried by the
+  // champion-trophy-mint job, so they never block gameweek settlement.
+  try {
+    await championTrophyService.processGameweek(gameweekId);
+  } catch (err) {
+    console.error(`Failed to process Champion Trophy mints for gameweek ${gameweekId}:`, err);
+  }
 
   // Reconcile and close off-chain micropayment channels for this gameweek (Issue #427)
   await micropaymentChannelService.settleGameweekChannels(gameweekId);
