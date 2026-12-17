@@ -18,6 +18,7 @@ import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
+import { YieldEstimator } from "@/components/escrow/YieldEstimator";
 import { InvitationManager } from "@/components/leagues/InvitationManager";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { getOnChainLeague, OnChainLeagueState } from "@/lib/stellar/sorobanAudit";
@@ -352,6 +353,19 @@ export default function LeagueDetailPage({
     );
   }
 
+  const escrowTermDays = 90;
+  const escrowPrincipal = Math.max(
+    league.entryFee * Math.max(league.currentMembers, 1),
+    1
+  );
+  const createdAtTimestamp = new Date(league.createdAt).getTime();
+  const escrowElapsedDays = Number.isFinite(createdAtTimestamp)
+    ? Math.min(
+        escrowTermDays,
+        Math.max(0, Math.floor((Date.now() - createdAtTimestamp) / 86_400_000))
+      )
+    : 0;
+
   return (
     <div className="space-y-6 pb-12">
       {/* Top back navigation */}
@@ -664,6 +678,18 @@ export default function LeagueDetailPage({
                 {depositEvidence?.ledgerSeq && <a href={`${stellarExpertBase}/ledger/${depositEvidence.ledgerSeq}`} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Ledger #{depositEvidence.ledgerSeq}</a>}
               </div>
             </div>
+          )}
+
+          {league.entryFee > 0 && (
+            <YieldEstimator
+              defaultPrincipalUsdc={escrowPrincipal}
+              defaultElapsedDays={escrowElapsedDays}
+              defaultTermDays={escrowTermDays}
+              theme="dark"
+              compact
+              title="Escrow yield projection"
+              showFullPageLink
+            />
           )}
 
           <div className="bg-pitch-surface border border-pitch-border rounded-xl p-5 shadow-md space-y-3 text-xs text-slate-400">

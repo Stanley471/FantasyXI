@@ -15,6 +15,7 @@ import {
   IconChart,
   IconMedal,
   IconPlus,
+  IconTrendingUp,
 } from "@/components/ui/Icons";
 
 export const Sidebar: React.FC = () => {
@@ -30,6 +31,7 @@ export const Sidebar: React.FC = () => {
     { label: "Fixtures", href: "/fixtures", icon: IconCalendar },
     { label: "Players", href: "/players", icon: IconUsers },
     { label: "Analytics", href: "/analytics", icon: IconChart },
+    { label: "Escrow Yield", href: "/escrow/yield", icon: IconTrendingUp },
     { label: "Profile", href: "/profile", icon: IconUser },
   ];
 
