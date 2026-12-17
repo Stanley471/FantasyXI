@@ -355,6 +355,48 @@ export interface LeagueStandingsEntry {
   tieBreak?: "transfers" | "goalsScored" | "goalsConceded" | null;
 }
 
+export type LeagueFormTableWindow = 3 | 5 | 10;
+
+export interface LeagueFormTableEntry {
+  rank: number;
+  previousRank: number | null;
+  /** Positive means the manager moved up in the rolling form table. */
+  rankDelta: number;
+  userId: string;
+  username: string;
+  squadId: string;
+  squadName: string;
+  membershipStatus: MembershipStatus;
+  formPoints: number;
+  averagePoints: number;
+  bestGameweekPoints: number;
+  gameweekScores: Array<{
+    gameweekId: number;
+    gameweekName: string;
+    points: number;
+  }>;
+  /** Points in each selected gameweek, oldest first, for sparklines. */
+  pointsHistory: number[];
+  /** Rolling form-table rank after each selected gameweek, oldest first. */
+  rankHistory: number[];
+  joinedAt: Date;
+  /** Which official rule (if any) broke a tie on formPoints with another squad. */
+  tieBreak?: "transfers" | "goalsScored" | "goalsConceded" | null;
+}
+
+export interface LeagueFormTableResponse {
+  league: {
+    id: string;
+    name: string;
+    status: LeagueStatus;
+    startGameweek: { id: number; name: string };
+    endGameweek: { id: number; name: string };
+  };
+  window: LeagueFormTableWindow;
+  gameweeks: Array<{ id: number; name: string }>;
+  entries: LeagueFormTableEntry[];
+}
+
 export interface H2HStandingsEntry {
   rank: number;
   memberId: string;

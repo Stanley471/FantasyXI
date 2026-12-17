@@ -176,6 +176,7 @@ model User {
 
   // Relations
   wallet             Wallet?
+  sep24Sessions      Sep24Session[]
   squads             Squad[]
   createdLeagues     League[]            @relation("LeagueCreator")
   memberships        LeagueMember[]
@@ -742,6 +743,35 @@ model Transaction {
   @@map("transactions")
 }
 
+/// Persisted SEP-24 interactive anchor session and its latest polled status.
+model Sep24Session {
+  id                    String    @id @default(uuid())
+  userId                String    @map("user_id")
+  anchorTransactionId   String    @unique @map("anchor_transaction_id")
+  kind                  String
+  assetCode             String    @map("asset_code")
+  assetIssuer           String    @map("asset_issuer")
+  amount                Decimal   @db.Decimal(20, 7)
+  account               String
+  interactiveUrl        String    @map("interactive_url")
+  moreInfoUrl           String?   @map("more_info_url")
+  status                String    @default("incomplete")
+  stellarTransactionId  String?   @map("stellar_transaction_id")
+  externalTransactionId String?   @map("external_transaction_id")
+  message               String?
+  lastPolledAt          DateTime? @map("last_polled_at")
+  completedAt           DateTime? @map("completed_at")
+  expiresAt             DateTime  @map("expires_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status, expiresAt])
+  @@map("sep24_sessions")
+}
+
 /// Persists the exact signed envelope so a timeout can be reconciled and
 /// replayed idempotently without retaining the signing key.
 model SorobanTransactionSubmission {
@@ -1011,6 +1041,8 @@ model SorobanContractEvent {
   id                       String   @id
   contractId               String   @map("contract_id")
   eventName                String   @map("event_name")
+  /// Event schema version; unversioned historical events default to 1
+  schemaVersion            Int      @default(1) @map("schema_version")
   /// LeagueDeposit, Settlement, Refund, FeeWithdrawal, Affiliate, Governance or Other
   category                 String
   /// Contract league ID (decimal string) for league-scoped events

@@ -13,11 +13,13 @@ import {
   LeagueStatus,
 } from "@/types";
 import { StandingsTable } from "@/components/leagues/StandingsTable";
+import { MiniLeagueFormTable } from "@/components/leagues/MiniLeagueFormTable";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
+import { Sep24Modal } from "@/components/stellar/Sep24Modal";
 import { InvitationManager } from "@/components/leagues/InvitationManager";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { getOnChainLeague, OnChainLeagueState } from "@/lib/stellar/sorobanAudit";
@@ -34,6 +36,7 @@ import {
   IconAlertCircle,
   IconChevronLeft,
   IconShield,
+  IconArrowRightLeft,
 } from "@/components/ui/Icons";
 
 export default function LeagueDetailPage({
@@ -63,6 +66,7 @@ export default function LeagueDetailPage({
   const [isJoining, setIsJoining] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
+  const [showSep24Modal, setShowSep24Modal] = useState<boolean>(false);
   const [liveSquadUserId, setLiveSquadUserId] = useState<string | null>(null);
   const [onChainLeague, setOnChainLeague] = useState<OnChainLeagueState | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -361,7 +365,7 @@ export default function LeagueDetailPage({
           className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-400 font-semibold transition-colors"
         >
           <IconChevronLeft className="w-4 h-4" />
-          <span>Back to All Leagues</span>
+          <span>Back to Leagues</span>
         </Link>
       </div>
 
@@ -502,6 +506,18 @@ export default function LeagueDetailPage({
           </div>
 
           <div className="flex items-center gap-2">
+            {isAuthenticated && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={() => setShowSep24Modal(true)}
+                className="uppercase font-bold tracking-wide text-xs"
+              >
+                <IconArrowRightLeft className="h-3.5 w-3.5" />
+                Fiat USDC
+              </Button>
+            )}
             {!isAuthenticated ? (
               <Link href={`/login?returnTo=/leagues/${leagueId}`}>
                 <Button variant="primary" size="md" className="uppercase font-bold tracking-wide text-xs">
@@ -614,6 +630,14 @@ export default function LeagueDetailPage({
             </ErrorBoundary>
           </div>
 
+          <ErrorBoundary
+            name="LeagueFormTable"
+            fallbackTitle="Form table encountered an error"
+            resetKeys={[leagueId]}
+          >
+            <MiniLeagueFormTable leagueId={league.id} currentUserId={user?.id} />
+          </ErrorBoundary>
+
           {user && (isMember || isCreator) && (
             <ErrorBoundary
               name="LeagueChat"
@@ -721,6 +745,12 @@ export default function LeagueDetailPage({
           }}
         />
       )}
+
+      <Sep24Modal
+        isOpen={showSep24Modal}
+        onClose={() => setShowSep24Modal(false)}
+        initialAccount={null}
+      />
     </div>
   );
 }

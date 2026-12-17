@@ -259,6 +259,28 @@ export class FinancialService {
     };
   }
 
+  /** Read-only league fee lookup for payment previews. */
+  public async getLeagueEntryFee(leagueId: string): Promise<{
+    leagueId: string;
+    leagueName: string;
+    entryFee: number;
+  }> {
+    const league = await this.db.league.findUnique({
+      where: { id: leagueId },
+      select: { id: true, name: true, entryFee: true },
+    });
+
+    if (!league) {
+      throw new FinancialNotFoundError(`League with ID ${leagueId} was not found`);
+    }
+
+    return {
+      leagueId: league.id,
+      leagueName: league.name,
+      entryFee: Number(league.entryFee),
+    };
+  }
+
   /**
    * Initiates payment for a league entry fee.
    * Returns deterministic payment instructions (destination, asset, amount, memo).

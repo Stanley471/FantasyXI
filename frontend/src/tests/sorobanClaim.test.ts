@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Account, Keypair, xdr, SorobanDataBuilder } from "@stellar/stellar-sdk";
 import {
   claimPrizeFromSorobanEscrow,
+  claimPrizesFromSorobanEscrow,
   mapClaimError,
   parseContractLeagueId,
 } from "../lib/stellar/sorobanClaim";
@@ -24,7 +25,7 @@ function successSim(minResourceFee = "250000") {
 }
 
 function mockServer(
-  simulate: () => Promise<unknown>,
+  simulate: (tx?: unknown) => Promise<unknown>,
   extra: Partial<SimulationServer> = {}
 ): SimulationServer {
   return {
@@ -63,6 +64,10 @@ describe("mapClaimError", () => {
     assert.equal(
       mapClaimError("HostError: Error(Contract, #14)"),
       "Claim operations are temporarily halted while the escrow contract is paused."
+    );
+    assert.equal(
+      mapClaimError("HostError: Error(Contract, #44)"),
+      "The batch claim request is invalid. League IDs must be unique and include at most 50 leagues."
     );
   });
 });
@@ -107,5 +112,61 @@ describe("claimPrizeFromSorobanEscrow", () => {
         message: "No claimable prize found for this address in this competition.",
       }
     );
+  });
+});
+
+describe("claimPrizesFromSorobanEscrow", () => {
+  it("claims multiple leagues in a single transaction", async () => {
+    let capturedTx: any;
+    let signCalls = 0;
+    const server = mockServer(
+      async (tx: any) => {
+        capturedTx = tx;
+        return successSim();
+      }
+    );
+
+    const result = await claimPrizesFromSorobanEscrow({
+      escrowContractId: ESCROW,
+      leagueIds: [99, 100],
+      winnerPublicKey: WINNER,
+      server,
+      signTransaction: async (xdrString) => {
+        signCalls++;
+        return { signedTxXdr: xdrString };
+      },
+    });
+
+    assert.equal(result.txHash, "test-claim-tx-hash");
+    assert.equal(result.ledger, 12345);
+    assert.equal(result.claimedCount, 2);
+    assert.equal(signCalls, 1);
+
+    const invocation = capturedTx.operations[0].func.invokeContract();
+    assert.equal(invocation.functionName().toString(), "claim_prizes");
+    assert.equal(invocation.args().length, 2);
+  });
+
+  it("rejects empty, duplicate, and oversized league lists before signing", async () => {
+    let simulateCalls = 0;
+    const server = mockServer(async () => {
+      simulateCalls++;
+      return successSim();
+    });
+    const tooMany = Array.from({ length: 51 }, (_, index) => index + 1);
+
+    for (const leagueIds of [[], [99, 99], tooMany]) {
+      await assert.rejects(
+        () =>
+          claimPrizesFromSorobanEscrow({
+            escrowContractId: ESCROW,
+            leagueIds,
+            winnerPublicKey: WINNER,
+            server,
+            signTransaction: async (xdrString) => ({ signedTxXdr: xdrString }),
+          })
+      );
+    }
+    assert.equal(simulateCalls, 0);
   });
 });
