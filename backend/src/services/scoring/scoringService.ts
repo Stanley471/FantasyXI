@@ -536,6 +536,54 @@ export class ScoringService {
       },
     });
 
+    // Persist the exact lineup snapshot so future Season Replay requests are
+    // independent of later transfers and formation changes.
+    const snapshotDelegate = (this.db as any).squadGameweekSnapshot;
+    if (snapshotDelegate?.upsert) {
+      const playersById = new Map<number, any>(
+        squad.players.map((selection: any) => [selection.playerId, selection.player])
+      );
+      const formationCounts = { GKP: 0, DEF: 0, MID: 0, FWD: 0 } as Record<string, number>;
+      for (const detail of result.details) {
+        const effectiveStarter = (detail.isStarter && !detail.subbedOut) || detail.subbedIn;
+        if (effectiveStarter) formationCounts[detail.position] = (formationCounts[detail.position] ?? 0) + 1;
+      }
+      const snapshotPlayers = result.details.map((detail) => {
+        const player = playersById.get(detail.playerId);
+        return {
+          playerId: detail.playerId,
+          fplId: player?.fplId ?? null,
+          displayName: player?.displayName ?? `Player ${detail.playerId}`,
+          position: detail.position,
+          teamId: player?.teamId ?? null,
+          isStarter: detail.isStarter,
+          isCaptain: detail.isCaptain,
+          isViceCaptain: detail.isViceCaptain,
+          positionOrder: detail.positionOrder,
+          multiplier: detail.multiplier,
+          minutesPlayed: detail.minutesPlayed,
+          rawPoints: detail.rawPoints,
+          effectivePoints: detail.effectivePoints,
+          subbedIn: detail.subbedIn,
+          subbedOut: detail.subbedOut,
+        };
+      });
+      const snapshotData = {
+        points: result.totalPoints,
+        benchPoints: result.benchPoints,
+        captainPoints: result.captainPoints,
+        transferCost: result.transferCost,
+        formation: `${formationCounts.DEF}-${formationCounts.MID}-${formationCounts.FWD}`,
+        players: snapshotPlayers,
+        capturedAt: new Date(),
+      };
+      await snapshotDelegate.upsert({
+        where: { squadId_gameweekId: { squadId, gameweekId } },
+        update: snapshotData,
+        create: { squadId, gameweekId, ...snapshotData },
+      });
+    }
+
     // Recalculate and update Squad.totalPoints
     const allScores = await this.db.squadGameweekScore.findMany({
       where: { squadId },

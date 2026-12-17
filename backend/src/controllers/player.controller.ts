@@ -7,6 +7,12 @@ import {
 } from "../services/analytics/playerAnalyticsEngine.js";
 import { ownershipStatsService } from "../services/analytics/ownershipStatsService.js";
 import { marketTrendService } from "../services/fpl/marketTrendService.js";
+import {
+  InvalidPlayerComparisonError,
+  PlayerComparisonNotFoundError,
+  PlayerComparisonService,
+  playerComparisonService,
+} from "../services/fpl/playerComparisonService.js";
 
 export async function getMarketTrends(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -351,6 +357,33 @@ export async function getPlayerOwnershipStats(
   }
 }
 
+
+/**
+ * GET /api/v1/players/compare?ids=1,2,3,4
+ * Compares two to four players across the twelve core FPL metrics.
+ */
+export async function comparePlayers(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const rawIds = req.query.ids ?? req.query.playerIds;
+    const ids = PlayerComparisonService.normalizeIds(rawIds);
+    const result = await playerComparisonService.compare(ids);
+    res.json({ success: true, data: result });
+  } catch (error) {
+    if (error instanceof InvalidPlayerComparisonError) {
+      res.status(400).json({ success: false, message: error.message });
+      return;
+    }
+    if (error instanceof PlayerComparisonNotFoundError) {
+      res.status(404).json({ success: false, message: error.message, missingIds: error.missingIds });
+      return;
+    }
+    next(error);
+  }
+}
 
 /**
  * GET /api/v1/players/:id/analytics?horizon=5

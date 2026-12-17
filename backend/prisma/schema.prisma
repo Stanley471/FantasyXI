@@ -353,6 +353,7 @@ model Gameweek {
   leaguesEnding   League[]              @relation("LeagueEndGW")
   chipUsages      SquadChipUsage[]
   chipCancellations SquadChipCancellation[]
+  squadSnapshots  SquadGameweekSnapshot[]
   leagueFixtures  LeagueFixture[]
   matchRatingHistory MatchRatingHistory[]
   deadlineReminders GameweekDeadlineReminder[]
@@ -438,6 +439,7 @@ model Squad {
   memberships    LeagueMember[]
   chipUsages     SquadChipUsage[]
   chipCancellations SquadChipCancellation[]
+  gameweekSnapshots SquadGameweekSnapshot[]
   collusionFlagsAsA LeagueCollusionFlag[] @relation("FlagSquadA")
   collusionFlagsAsB LeagueCollusionFlag[] @relation("FlagSquadB")
 
@@ -505,6 +507,7 @@ model League {
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
+  playoffBrackets PlayoffBracket[]
 
   @@index([status, isPrivate])
   @@index([entryFee])
@@ -675,6 +678,27 @@ model SquadGameweekScore {
 
   @@unique([squadId, gameweekId])
   @@map("squad_gameweek_scores")
+}
+
+/// Immutable gameweek-by-gameweek lineup snapshot used by Season Replay.
+model SquadGameweekSnapshot {
+  id            Int      @id @default(autoincrement())
+  squadId       String   @map("squad_id")
+  gameweekId    Int      @map("gameweek_id")
+  points        Int      @default(0)
+  benchPoints   Int      @default(0) @map("bench_points")
+  captainPoints Int      @default(0) @map("captain_points")
+  transferCost  Int      @default(0) @map("transfer_cost")
+  formation     String?
+  players       Json
+  capturedAt    DateTime @default(now()) @map("captured_at")
+
+  squad    Squad    @relation(fields: [squadId], references: [id], onDelete: Cascade)
+  gameweek Gameweek @relation(fields: [gameweekId], references: [id])
+
+  @@unique([squadId, gameweekId])
+  @@index([squadId, capturedAt])
+  @@map("squad_gameweek_snapshots")
 }
 
 /// Audit record of a single transfer (one player out, one player in).
@@ -1775,5 +1799,4 @@ model FplThrottleTelemetry {
 
   @@index([endpointKey, recordedAt(sort: Desc)])
   @@map("fpl_throttle_telemetry")
-}
 }

@@ -87,6 +87,51 @@ export async function getSquadById(
   }
 }
 
+export async function previewCaptaincySwap(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
+    const parseOptionalPlayerId = (value: unknown): number | undefined => {
+      if (value === undefined || value === null || value === "") return undefined;
+      const parsed = Number(value);
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
+    };
+    const captainId = parseOptionalPlayerId(req.body?.captainId);
+    const viceCaptainId = parseOptionalPlayerId(req.body?.viceCaptainId);
+    if (Number.isNaN(captainId) || Number.isNaN(viceCaptainId)) {
+      res.status(400).json({
+        success: false,
+        message: "captainId and viceCaptainId must be positive integer player IDs",
+      });
+      return;
+    }
+
+    const preview = await squadService.previewCaptaincySwap(
+      req.params.id as string,
+      { captainId, viceCaptainId },
+      req.user.id
+    );
+    res.json({ success: true, data: preview });
+  } catch (error) {
+    if (error instanceof SquadValidationError) {
+      res.status(404).json({ success: false, message: error.message });
+      return;
+    }
+    if (error instanceof SquadForbiddenError) {
+      res.status(403).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+}
+
 export async function updateSquad(
   req: Request,
   res: Response,

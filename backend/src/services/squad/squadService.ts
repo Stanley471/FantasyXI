@@ -83,6 +83,44 @@ export class ChipCancellationLockedError extends Error {
   }
 }
 
+export interface CaptaincyPreviewInput {
+  captainId?: number;
+  viceCaptainId?: number;
+}
+
+export interface CaptaincyRolePlayer {
+  playerId: number;
+  displayName: string;
+  position: Position;
+  teamName: string | null;
+  price: number;
+  totalPoints: number;
+  form: number | null;
+  isStarter: boolean;
+  isCaptain: boolean;
+  isViceCaptain: boolean;
+}
+
+export interface CaptaincySwapPreview {
+  squadId: string;
+  gameweek: {
+    id: number;
+    fplId: number;
+    name: string;
+    deadline: string;
+    isLocked: boolean;
+    isFinished: boolean;
+  } | null;
+  locked: boolean;
+  lockReason: string | null;
+  valid: boolean;
+  errors: string[];
+  current: { captain: CaptaincyRolePlayer | null; viceCaptain: CaptaincyRolePlayer | null };
+  proposed: { captain: CaptaincyRolePlayer | null; viceCaptain: CaptaincyRolePlayer | null };
+  changed: boolean;
+  swap: boolean;
+}
+
 /**
  * Fantasy Squad Management Service.
  *
@@ -235,6 +273,159 @@ export class SquadService {
     });
 
     return squad;
+  }
+
+  /**
+   * Previews a captain/vice-captain change without persisting it. The caller can
+   * see exactly which players would hold each armband before the deadline locks.
+   */
+  public async previewCaptaincySwap(
+    squadId: string,
+    input: CaptaincyPreviewInput,
+    requestingUserId?: string
+  ): Promise<CaptaincySwapPreview> {
+    const squad = await this.db.squad.findUnique({
+      where: { id: squadId },
+      include: {
+        players: {
+          include: { player: { include: { team: true } } },
+          orderBy: { positionOrder: "asc" },
+        },
+      },
+    });
+
+    if (!squad) {
+      throw new SquadValidationError(`Squad ${squadId} not found`);
+    }
+    if (requestingUserId && squad.userId !== requestingUserId) {
+      throw new SquadForbiddenError("You are not authorized to preview changes to this squad");
+    }
+
+    const [governingGameweek, lockedGameweek] = await Promise.all([
+      this.db.gameweek.findFirst(NEXT_UNFINISHED_GAMEWEEK),
+      this.db.gameweek.findFirst({ where: { isLocked: true, settledAt: null } }),
+    ]);
+    const now = Date.now();
+    const deadlinePassed = governingGameweek
+      ? new Date(governingGameweek.deadline).getTime() <= now
+      : false;
+    const locked = Boolean(lockedGameweek || !governingGameweek || deadlinePassed);
+    const lockReason = lockedGameweek
+      ? "The gameweek deadline has passed. Captaincy changes are locked."
+      : !governingGameweek
+        ? "No open gameweek is available for captaincy changes."
+        : deadlinePassed
+          ? "The gameweek deadline has passed. Captaincy changes are locked."
+          : null;
+
+    const toRolePlayer = (selection: any): CaptaincyRolePlayer => ({
+      playerId: selection.playerId,
+      displayName: selection.player.displayName,
+      position: selection.player.position,
+      teamName: selection.player.team?.shortName ?? selection.player.team?.name ?? null,
+      price: Number(selection.player.price),
+      totalPoints: selection.player.totalPoints,
+      form: selection.player.form == null ? null : Number(selection.player.form),
+      isStarter: selection.isStarter,
+      isCaptain: selection.isCaptain,
+      isViceCaptain: selection.isViceCaptain,
+    });
+
+    const selections = new Map<number, any>(
+      squad.players.map((selection: any) => [selection.playerId, selection])
+    );
+    const currentCaptain = squad.players.find((p: any) => p.isCaptain) ?? null;
+    const currentViceCaptain = squad.players.find((p: any) => p.isViceCaptain) ?? null;
+
+    let proposedCaptainId = currentCaptain?.playerId ?? null;
+    let proposedViceCaptainId = currentViceCaptain?.playerId ?? null;
+
+    if (input.captainId !== undefined) proposedCaptainId = input.captainId;
+    if (input.viceCaptainId !== undefined) proposedViceCaptainId = input.viceCaptainId;
+
+    // Setting the current vice-captain as captain (or vice versa) previews a
+    // direct armband swap, so the displaced player keeps the other armband.
+    if (input.captainId !== undefined && input.viceCaptainId === undefined) {
+      if (input.captainId === currentViceCaptain?.playerId) {
+        proposedViceCaptainId = currentCaptain?.playerId ?? null;
+      } else if (proposedViceCaptainId === proposedCaptainId) {
+        proposedViceCaptainId = currentCaptain?.playerId ?? null;
+      }
+    }
+    if (input.viceCaptainId !== undefined && input.captainId === undefined) {
+      if (input.viceCaptainId === currentCaptain?.playerId) {
+        proposedCaptainId = currentViceCaptain?.playerId ?? null;
+      } else if (proposedCaptainId === proposedViceCaptainId) {
+        proposedCaptainId = currentViceCaptain?.playerId ?? null;
+      }
+    }
+
+    const errors: string[] = [];
+    if (lockReason) errors.push(lockReason);
+
+    const proposedCaptain = proposedCaptainId === null ? null : selections.get(proposedCaptainId) ?? null;
+    const proposedViceCaptain =
+      proposedViceCaptainId === null ? null : selections.get(proposedViceCaptainId) ?? null;
+
+    if (proposedCaptainId !== null && !proposedCaptain) {
+      errors.push(`Player ${proposedCaptainId} is not in this squad`);
+    }
+    if (proposedViceCaptainId !== null && !proposedViceCaptain) {
+      errors.push(`Player ${proposedViceCaptainId} is not in this squad`);
+    }
+    if (!proposedCaptain) errors.push("A captain must be selected");
+    if (!proposedViceCaptain) errors.push("A vice-captain must be selected");
+    if (
+      proposedCaptainId !== null &&
+      proposedViceCaptainId !== null &&
+      proposedCaptainId === proposedViceCaptainId
+    ) {
+      errors.push("Captain and vice-captain must be different players");
+    }
+    if (proposedCaptain && !proposedCaptain.isStarter) {
+      errors.push("Captain must be in the starting XI");
+    }
+    if (proposedViceCaptain && !proposedViceCaptain.isStarter) {
+      errors.push("Vice-captain must be in the starting XI");
+    }
+
+    const changed =
+      (currentCaptain?.playerId ?? null) !== proposedCaptainId ||
+      (currentViceCaptain?.playerId ?? null) !== proposedViceCaptainId;
+    const swap = Boolean(
+      currentCaptain &&
+        currentViceCaptain &&
+        proposedCaptainId === currentViceCaptain.playerId &&
+        proposedViceCaptainId === currentCaptain.playerId
+    );
+
+    return {
+      squadId,
+      gameweek: governingGameweek
+        ? {
+            id: governingGameweek.id,
+            fplId: governingGameweek.fplId,
+            name: governingGameweek.name,
+            deadline: new Date(governingGameweek.deadline).toISOString(),
+            isLocked: Boolean(governingGameweek.isLocked),
+            isFinished: Boolean(governingGameweek.isFinished),
+          }
+        : null,
+      locked,
+      lockReason,
+      valid: errors.length === 0,
+      errors,
+      current: {
+        captain: currentCaptain ? toRolePlayer(currentCaptain) : null,
+        viceCaptain: currentViceCaptain ? toRolePlayer(currentViceCaptain) : null,
+      },
+      proposed: {
+        captain: proposedCaptain ? toRolePlayer(proposedCaptain) : null,
+        viceCaptain: proposedViceCaptain ? toRolePlayer(proposedViceCaptain) : null,
+      },
+      changed,
+      swap,
+    };
   }
 
   /**

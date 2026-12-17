@@ -5,6 +5,7 @@ import { emailService, EmailService } from "../email/emailService.js";
 import { eventBus, EventBus } from "../events/eventBus.js";
 import {
   CAPTAIN_INJURY_ALERT_EVENT,
+  PLAYER_INJURY_ALERT_EVENT,
   type CaptainInjuryAlertPayload,
 } from "../events/domainEvents.js";
 import crypto from "crypto";
@@ -407,6 +408,7 @@ export class FplSyncService {
         deadline: targetGameweek.deadline,
       };
 
+      await this.bus.publish(PLAYER_INJURY_ALERT_EVENT, eventPayload);
       await this.bus.publish(CAPTAIN_INJURY_ALERT_EVENT, eventPayload);
 
       if (!this.db.squadPlayer?.findMany) continue;

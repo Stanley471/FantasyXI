@@ -5,6 +5,7 @@ import {
   getPlayerOwnershipStats,
   getOwnershipAndCaptaincyStats,
   batchPlayerStats,
+  comparePlayers,
   getPlayerAnalytics,
   getMarketTrends,
 } from "../controllers/player.controller.js";
@@ -24,6 +25,9 @@ router.get("/stats/ownership", getOwnershipAndCaptaincyStats);
 
 // GET /api/v1/players/market-trends
 router.get("/market-trends", getMarketTrends);
+
+// GET /api/v1/players/compare?ids=1,2,3,4 (2-4 players across 12 metrics)
+router.get("/compare", comparePlayers);
 
 // POST /api/v1/players/batch-stats (authenticated, rate limited)
 router.post("/batch-stats", requireAuth, authenticatedRateLimiter, batchPlayerStats);

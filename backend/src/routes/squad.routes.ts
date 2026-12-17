@@ -2,6 +2,7 @@ import { Router } from "express";
 import {
   createSquad,
   getSquadById,
+  previewCaptaincySwap,
   updateSquad,
   getMySquads,
   getUserSquads,
@@ -14,6 +15,7 @@ import { requireAuth, requirePermission } from "../middleware/authMiddleware.js"
 import { Permission } from "../types/index.js";
 import { squadRateLimiter, mutationRateLimiter } from "../middleware/rateLimiter.js";
 import { idempotency } from "../middleware/idempotency.js";
+import { getSquadSeasonReplay } from "../controllers/seasonReplay.controller.js";
 
 const router = Router();
 
@@ -30,6 +32,18 @@ router.post(
 
 // GET /api/v1/squads/me (Protected: returns authenticated user's squads)
 router.get("/me", requireAuth, requirePermission(Permission.SQUAD_READ_OWN), getMySquads);
+
+// POST /api/v1/squads/:id/captaincy/preview (Protected: preview before deadline lock)
+router.post(
+  "/:id/captaincy/preview",
+  requireAuth,
+  requirePermission(Permission.SQUAD_UPDATE_OWN),
+  squadRateLimiter,
+  previewCaptaincySwap
+);
+
+// GET /api/v1/squads/:id/replay (Public: gameweek-by-gameweek season replay)
+router.get("/:id/replay", getSquadSeasonReplay);
 
 // GET /api/v1/squads/:id (Public: view any squad)
 router.get("/:id", getSquadById);

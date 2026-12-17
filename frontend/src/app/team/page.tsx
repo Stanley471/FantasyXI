@@ -62,6 +62,12 @@ import {
 import { useTeamStore, LocalSquadPlayer, buildSquadPayload } from "@/store/teamStore";
 import { PlayerCard } from "@/components/pitch/PlayerCard";
 import { SquadShareExporter } from "@/components/team/SquadShareExporter";
+import { CaptaincySwapPreview } from "@/components/team/CaptaincySwapPreview";
+import {
+  buildCaptaincySwapPreview,
+  type CaptaincyRole,
+  type CaptaincySwapPreviewModel,
+} from "@/lib/captaincyPreview";
 
 export default function TeamPage() {
   const router = useRouter();
@@ -183,6 +189,7 @@ export default function TeamPage() {
   const [isDeadlinePassed, setIsDeadlinePassed] = useState(false);
   const [chipUsages, setChipUsages] = useState<SquadChipUsage[]>([]);
   const [isActivatingChip, setIsActivatingChip] = useState<boolean>(false);
+  const [captaincyPreview, setCaptaincyPreview] = useState<CaptaincySwapPreviewModel | null>(null);
 
   // Load existing squad
   useEffect(() => {
@@ -356,6 +363,60 @@ export default function TeamPage() {
 
   const isPlayerFormLoading =
     selectedPlayer !== undefined && formPlayerId !== selectedPlayer.playerId;
+
+  const handlePreviewCaptaincy = (playerId: number, role: CaptaincyRole) => {
+    const effectiveDeadline = isDeadlinePassed
+      ? new Date(0).toISOString()
+      : currentGameweek?.deadline ?? null;
+    const preview = buildCaptaincySwapPreview(players, playerId, role, effectiveDeadline);
+    setCaptaincyPreview(preview);
+    setSelectedPlayerId(null);
+
+    if (squadId && isOnline) {
+      api
+        .post<{
+          success: boolean;
+          data: {
+            locked: boolean;
+            lockReason: string | null;
+            valid: boolean;
+            errors: string[];
+          };
+        }>(`/api/v1/squads/${squadId}/captaincy/preview`, {
+          ...(role === "captain" ? { captainId: playerId } : { viceCaptainId: playerId }),
+        })
+        .then((response) => {
+          if (!response?.data) return;
+          setCaptaincyPreview((current) =>
+            current &&
+            current.targetPlayerId === playerId &&
+            current.role === role
+              ? {
+                  ...current,
+                  isLocked: response.data.locked,
+                  lockReason: response.data.lockReason,
+                  valid: response.data.valid,
+                  errors: response.data.errors,
+                }
+              : current
+          );
+        })
+        .catch(() => {
+          // The local preview remains usable while offline; saving still validates server-side.
+        });
+    }
+  };
+
+  const handleConfirmCaptaincyPreview = () => {
+    if (!captaincyPreview || !captaincyPreview.valid || captaincyPreview.isLocked) return;
+    if (captaincyPreview.role === "captain") {
+      handleSetCaptain(captaincyPreview.targetPlayerId);
+    } else {
+      handleSetViceCaptain(captaincyPreview.targetPlayerId);
+    }
+    setCaptaincyPreview(null);
+    toast.info("Captaincy preview applied. Save your squad to confirm the change.");
+  };
 
   // DND Handlers
   // PointerSensor (#462) unifies mouse and touch through pointer events so
@@ -1037,6 +1098,14 @@ export default function TeamPage() {
           </div>
         )}
 
+        {captaincyPreview && (
+          <CaptaincySwapPreview
+            preview={captaincyPreview}
+            onConfirm={handleConfirmCaptaincyPreview}
+            onCancel={() => setCaptaincyPreview(null)}
+          />
+        )}
+
         {/* Action Modal when player is clicked */}
         {selectedPlayer && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-0 bg-slate-950/60 backdrop-blur-sm animate-fadeIn">
@@ -1062,7 +1131,7 @@ export default function TeamPage() {
                       type="button"
                       variant={selectedPlayer.isCaptain ? "primary" : "secondary"}
                       size="md"
-                      onClick={() => { handleSetCaptain(selectedPlayer.playerId); setSelectedPlayerId(null); }}
+                      onClick={() => handlePreviewCaptaincy(selectedPlayer.playerId, "captain")}
                       className="w-full justify-start text-xs font-bold uppercase tracking-wider"
                     >
                       (C) Make Captain
@@ -1071,7 +1140,7 @@ export default function TeamPage() {
                       type="button"
                       variant={selectedPlayer.isViceCaptain ? "primary" : "secondary"}
                       size="md"
-                      onClick={() => { handleSetViceCaptain(selectedPlayer.playerId); setSelectedPlayerId(null); }}
+                      onClick={() => handlePreviewCaptaincy(selectedPlayer.playerId, "vice-captain")}
                       className="w-full justify-start text-xs font-bold uppercase tracking-wider"
                     >
                       (V) Make Vice-Captain
