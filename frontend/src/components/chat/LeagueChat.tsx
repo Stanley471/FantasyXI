@@ -9,6 +9,7 @@ import { ChatComposer } from "./ChatComposer";
 export interface LeagueChatProps {
   leagueId: string;
   currentUser: { id: string; username: string };
+  isCommissioner?: boolean;
 }
 
 const CONNECTION_LABELS: Record<ChatConnectionState, { text: string; dot: string }> = {
@@ -25,7 +26,7 @@ const STICKY_SCROLL_PX = 80;
  * League chat panel embedded in the league dashboard: persisted history,
  * real-time delivery, and a composer for league members.
  */
-export const LeagueChat: React.FC<LeagueChatProps> = ({ leagueId, currentUser }) => {
+export const LeagueChat: React.FC<LeagueChatProps> = ({ leagueId, currentUser, isCommissioner }) => {
   const chat = useLeagueChat(leagueId, currentUser);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
@@ -78,6 +79,20 @@ export const LeagueChat: React.FC<LeagueChatProps> = ({ leagueId, currentUser })
         </p>
       )}
 
+      {chat.pinned.length > 0 && (
+        <ul aria-label="Pinned announcements" className="mb-3 space-y-1">
+          {chat.pinned.map((m) => (
+            <li key={m.id} className="flex justify-between gap-2 rounded-lg border border-amber-700 px-3 py-2 text-xs text-amber-100">
+              <span className="[overflow-wrap:anywhere]">📌 {m.body}</span>
+              {isCommissioner && (
+                <button type="button" onClick={() => chat.pin(m.id, false)} className="shrink-0 underline">Unpin</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {chat.actionError && <p role="alert" className="mb-2 text-xs text-rose-200">{chat.actionError}</p>}
+
       <div
         ref={scrollRef}
         onScroll={(e) => {
@@ -103,7 +118,7 @@ export const LeagueChat: React.FC<LeagueChatProps> = ({ leagueId, currentUser })
         {chat.messages.length === 0 ? (
           <p className="py-16 text-center text-sm text-slate-400">No messages yet. Get the banter started!</p>
         ) : (
-          <ChatMessageList messages={chat.messages} currentUserId={currentUser.id} onRetry={chat.retry} />
+          <ChatMessageList messages={chat.messages} currentUserId={currentUser.id} onRetry={chat.retry} onReact={chat.react} onPin={isCommissioner ? chat.pin : undefined} />
         )}
       </div>
 

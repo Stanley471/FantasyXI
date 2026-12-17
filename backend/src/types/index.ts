@@ -24,6 +24,8 @@ import {
   TransactionType,
   TransactionStatus,
   ChipType,
+  ChipPreset,
+  LeagueFormat,
   UserRole,
 } from "@prisma/client";
 import type {
@@ -44,6 +46,8 @@ export {
   TransactionType,
   TransactionStatus,
   ChipType,
+  ChipPreset,
+  LeagueFormat,
   UserRole,
 };
 
@@ -270,13 +274,24 @@ export interface CreateLeagueInput {
   endGameweekId: number;
   squadId: string; // Creator's initial squad
   scoringType?: ScoringType; // default CLASSIC
+  leagueFormat?: LeagueFormat; // default CLASSIC
   scoringConfig?: LeagueScoringConfig;
   scoringPreset?: ScoringPreset;
+  chipPreset?: ChipPreset;
+  chipConfig?: unknown;
+  waiverBudget?: number;
   isPrivate?: boolean; // default false: private leagues are invitation-only
+  squadBudget?: number; // private league only: custom squad budget in £m
+  maxPlayersPerClub?: number; // private league only: custom per-club player limit
   minBuyIn?: number; // private leagues only: deposits must prove a stake >= minBuyIn (USDC)
   maxBuyIn?: number; // private leagues only: deposits must prove a stake <= maxBuyIn (USDC)
   payoutPreset?: "standard" | "winner-takes-all" | "top-five" | "custom";
   customPrizeSplitsBps?: number[];
+}
+
+export interface UpdateLeagueChipPresetInput {
+  chipPreset: ChipPreset;
+  chipConfig?: unknown;
 }
 
 export interface CreateLeagueTierGroupInput {
@@ -351,6 +366,48 @@ export interface LeagueStandingsEntry {
   joinedAt: Date;
   /** Which official rule (if any) broke a tie on totalPoints with another squad. */
   tieBreak?: "transfers" | "goalsScored" | "goalsConceded" | null;
+}
+
+export type LeagueFormTableWindow = 3 | 5 | 10;
+
+export interface LeagueFormTableEntry {
+  rank: number;
+  previousRank: number | null;
+  /** Positive means the manager moved up in the rolling form table. */
+  rankDelta: number;
+  userId: string;
+  username: string;
+  squadId: string;
+  squadName: string;
+  membershipStatus: MembershipStatus;
+  formPoints: number;
+  averagePoints: number;
+  bestGameweekPoints: number;
+  gameweekScores: Array<{
+    gameweekId: number;
+    gameweekName: string;
+    points: number;
+  }>;
+  /** Points in each selected gameweek, oldest first, for sparklines. */
+  pointsHistory: number[];
+  /** Rolling form-table rank after each selected gameweek, oldest first. */
+  rankHistory: number[];
+  joinedAt: Date;
+  /** Which official rule (if any) broke a tie on formPoints with another squad. */
+  tieBreak?: "transfers" | "goalsScored" | "goalsConceded" | null;
+}
+
+export interface LeagueFormTableResponse {
+  league: {
+    id: string;
+    name: string;
+    status: LeagueStatus;
+    startGameweek: { id: number; name: string };
+    endGameweek: { id: number; name: string };
+  };
+  window: LeagueFormTableWindow;
+  gameweeks: Array<{ id: number; name: string }>;
+  entries: LeagueFormTableEntry[];
 }
 
 export interface H2HStandingsEntry {

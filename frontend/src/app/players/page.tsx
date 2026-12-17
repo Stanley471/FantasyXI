@@ -32,13 +32,19 @@ export default function PlayersPage() {
   function toggleCompare(playerId: number) {
     setCompareIds((prev) => {
       if (prev.includes(playerId)) return prev.filter((id) => id !== playerId);
-      if (prev.length >= 2) return [prev[1], playerId];
+      if (prev.length >= 4) return prev;
       return [...prev, playerId];
     });
   }
 
   const compareA = players.find((p) => p.id === compareIds[0]) ?? null;
   const compareB = players.find((p) => p.id === compareIds[1]) ?? null;
+  const comparePlayers = useMemo(
+    () => compareIds
+      .map((id) => players.find((player) => player.id === id))
+      .filter((player): player is Player => Boolean(player)),
+    [compareIds, players]
+  );
 
   // Ref on the scrollable table wrapper for the virtualiser
   const tableContainerRef = useRef<HTMLDivElement>(null);
@@ -47,12 +53,13 @@ export default function PlayersPage() {
   // stable reference so useVirtualList only recomputes when data changes.
   const filteredPlayers = useMemo(() => players, [players]);
 
-  // Virtualise: 52 px per row, 10-row overscan buffer
+  // Virtualise: 52 px per row, 10-row overscan buffer, 884 px fallback height
   const { virtualItems, totalHeight } = useVirtualList(
     filteredPlayers,
     52,
     tableContainerRef,
-    10
+    10,
+    884
   );
 
   // Fetch teams for club filter
@@ -81,7 +88,7 @@ export default function PlayersPage() {
         if (selectedTeamId !== "ALL") params.set("teamId", selectedTeamId);
         params.set("sortBy", sortBy);
         params.set("sortOrder", sortOrder);
-        params.set("limit", "100");
+        params.set("limit", "1000");
         if (priceChangedOnly) params.set("priceChanged", "true");
 
         const res = await api.get<{
@@ -92,6 +99,9 @@ export default function PlayersPage() {
         if (res?.data) {
           const fetched = Array.isArray(res.data) ? res.data : (res.data as any).players || [];
           setPlayers(fetched);
+          if (tableContainerRef.current) {
+            tableContainerRef.current.scrollTop = 0;
+          }
         }
       } catch (err) {
         console.error("Failed to fetch players:", err);
@@ -223,20 +233,24 @@ export default function PlayersPage() {
           </div>
         ) : filteredPlayers.length > 0 ? (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table
+              className="w-full text-left border-collapse text-xs"
+              style={{ tableLayout: "fixed" }}
+              aria-rowcount={filteredPlayers.length}
+            >
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500 uppercase font-bold text-[10px] bg-slate-50 tracking-wider">
-                  <th className="py-3 px-3 w-10 text-center">Cmp</th>
-                  <th className="py-3 px-4">Player</th>
-                  <th className="py-3 px-3">Position</th>
-                  <th className="py-3 px-3">Club</th>
-                  <th className="py-3 px-3 text-right">Price</th>
-                  <th className="py-3 px-3 text-right">Points</th>
-                  <th className="py-3 px-3 text-center">Form</th>
-                  <th className="py-3 px-3 text-center">G</th>
-                  <th className="py-3 px-3 text-center">A</th>
-                  <th className="py-3 px-3 text-center">CS</th>
-                  <th className="py-3 px-3 text-right">Mins</th>
+                  <th className="py-3 px-3 text-center" style={{ width: "4%" }}>Cmp</th>
+                  <th className="py-3 px-4" style={{ width: "18%" }}>Player</th>
+                  <th className="py-3 px-3" style={{ width: "9%" }}>Position</th>
+                  <th className="py-3 px-3" style={{ width: "10%" }}>Club</th>
+                  <th className="py-3 px-3 text-right" style={{ width: "9%" }}>Price</th>
+                  <th className="py-3 px-3 text-right" style={{ width: "9%" }}>Points</th>
+                  <th className="py-3 px-3 text-center" style={{ width: "9%" }}>Form</th>
+                  <th className="py-3 px-3 text-center" style={{ width: "8%" }}>G</th>
+                  <th className="py-3 px-3 text-center" style={{ width: "8%" }}>A</th>
+                  <th className="py-3 px-3 text-center" style={{ width: "8%" }}>CS</th>
+                  <th className="py-3 px-3 text-right" style={{ width: "8%" }}>Mins</th>
                 </tr>
               </thead>
             </table>
@@ -248,6 +262,7 @@ export default function PlayersPage() {
             */}
             <div
               ref={tableContainerRef}
+              data-testid="virtual-players-container"
               className="overflow-y-auto"
               style={{ maxHeight: "884px" }}
             >
@@ -258,6 +273,7 @@ export default function PlayersPage() {
                     {virtualItems.map(({ index, item: p, offsetTop }) => (
                       <tr
                         key={p.id}
+                        aria-rowindex={index + 1}
                         className="hover:bg-slate-50 transition-colors border-b border-slate-100"
                         style={{
                           position: "absolute",
@@ -274,7 +290,7 @@ export default function PlayersPage() {
                             type="checkbox"
                             aria-label={`Select ${p.displayName || p.lastName} to compare`}
                             checked={compareIds.includes(p.id)}
-                            disabled={!compareIds.includes(p.id) && compareIds.length >= 2}
+                            disabled={!compareIds.includes(p.id) && compareIds.length >= 4}
                             onChange={() => toggleCompare(p.id)}
                             className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                           />
@@ -483,8 +499,16 @@ export default function PlayersPage() {
             </div>
           </>
         ) : (
-          <div className="py-20 text-center text-slate-500 text-xs">
-            No footballers found matching the specified filters.
+          <div className="py-20 px-6 text-center text-slate-500 text-xs" role="status">
+            <IconSearch className="w-8 h-8 mx-auto mb-3 text-slate-300" />
+            <p className="font-semibold text-slate-700">
+              {search.trim()
+                ? `No players match “${search.trim()}”.`
+                : "No players match the selected filters."}
+            </p>
+            <p className="mt-1 text-slate-400">
+              Try a different name or broaden your position and club filters.
+            </p>
           </div>
         )}
       </div>
@@ -493,14 +517,14 @@ export default function PlayersPage() {
       {compareIds.length > 0 && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 bg-slate-900 text-white rounded-2xl shadow-xl px-4 py-3 text-xs">
           <span className="font-medium">
-            {compareIds.length === 2
-              ? "2 players selected"
-              : "Select 1 more player to compare"}
+            {compareIds.length >= 2
+              ? `${compareIds.length} players selected`
+              : `Select ${2 - compareIds.length} more player${compareIds.length === 1 ? "" : "s"} to compare`}
           </span>
           <Button
             variant="primary"
             size="sm"
-            disabled={compareIds.length !== 2}
+            disabled={compareIds.length < 2}
             onClick={() => setIsCompareOpen(true)}
             className="uppercase font-bold tracking-wide text-[11px] disabled:opacity-40 disabled:cursor-not-allowed"
           >
@@ -516,12 +540,13 @@ export default function PlayersPage() {
         </div>
       )}
 
-      {compareA && compareB && (
+      {comparePlayers.length >= 2 && (
         <PlayerCompareModal
           isOpen={isCompareOpen}
           onClose={() => setIsCompareOpen(false)}
-          playerA={compareA}
-          playerB={compareB}
+          players={comparePlayers}
+          playerA={compareA ?? undefined}
+          playerB={compareB ?? undefined}
         />
       )}
     </div>

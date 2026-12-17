@@ -6,7 +6,7 @@ export class StreamChatAdapter implements ChatPubSubAdapter {
   private readonly rooms = new Map<string, () => void>();
   constructor(private readonly hub: ChatHub, private readonly fanout: EventFanout = eventFanout) {}
   publish(message: ChatMessageDto): void {
-    this.fanout.publish(`chat:${message.leagueId}`, message.id, { message });
+    this.fanout.publish(`chat:${message.leagueId}`, message.updated ? `${message.id}:${Date.now()}` : message.id, { message });
   }
   subscribeLeague(leagueId: string): void {
     if (this.rooms.has(leagueId)) return;

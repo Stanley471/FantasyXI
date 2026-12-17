@@ -1,4 +1,76 @@
-# FPL API Health Monitor & Backup Scraper
+# FantasyXI
+
+Fantasy Premier League style leagues with on-chain prize pools on Stellar/Soroban.
+
+[![Backend CI](https://github.com/Stanley471/FantasyXI/actions/workflows/backend.yml/badge.svg)](https://github.com/Stanley471/FantasyXI/actions/workflows/backend.yml)
+[![Frontend CI](https://github.com/Stanley471/FantasyXI/actions/workflows/frontend.yml/badge.svg)](https://github.com/Stanley471/FantasyXI/actions/workflows/frontend.yml)
+[![Rust CI](https://github.com/Stanley471/FantasyXI/actions/workflows/rust.yml/badge.svg)](https://github.com/Stanley471/FantasyXI/actions/workflows/rust.yml)
+[![Security Scan](https://github.com/Stanley471/FantasyXI/actions/workflows/security.yml/badge.svg)](https://github.com/Stanley471/FantasyXI/actions/workflows/security.yml)
+![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=nextdotjs)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
+![Soroban](https://img.shields.io/badge/Soroban-22-7D00FF)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+## Architecture Overview
+
+```
+┌──────────────┐  REST / GraphQL / WebSocket  ┌──────────────────┐
+│  frontend/   │ ───────────────────────────▶ │    backend/      │
+│  Next.js 16  │                              │  Express + Apollo│
+│  React 19    │ ◀─────────────────────────── │  Prisma          │
+└──────┬───────┘     live scores, chat        └───┬────┬────┬────┘
+       │ wallet signing                           │    │    │
+       ▼                                          │    │    └─▶ FPL API (+ root `src/` health canary)
+┌──────────────┐        Soroban RPC / Horizon     │    └──────▶ Redis (optional: caches, rate
+│  contracts/  │ ◀────────────────────────────────┘             limits, session sync streams)
+│  Rust/Soroban│                                  └─────────▶ PostgreSQL
+└──────────────┘
+```
+
+| Path | Purpose |
+| --- | --- |
+| `frontend/` | Next.js web app (App Router, React 19) |
+| `backend/` | Express 5 API, GraphQL, Prisma/PostgreSQL, background jobs |
+| `contracts/` | Soroban smart contracts (Rust) |
+| `src/` (repo root) | FPL API health canary and backup scraper, documented below |
+| `docs/` | Feature and operations guides |
+
+Redis is **optional**. When it is disabled (`REDIS_ENABLED=false`) or unreachable, the API logs a startup warning and falls back to in-memory behaviour.
+
+## Quick Start
+
+Prerequisites: Node.js 20+, PostgreSQL, and (optionally) Redis and a Rust toolchain for contracts.
+
+```bash
+# Backend (http://localhost:5000)
+cd backend
+cp .env.example .env        # set DATABASE_URL and JWT_SECRET
+npm install
+npm run db:generate
+npm run db:migrate
+npm run dev
+```
+
+```bash
+# Frontend (http://localhost:3000)
+cd frontend
+cp .env.example .env        # NEXT_PUBLIC_API_URL=http://localhost:5000
+npm install
+npm run dev
+```
+
+Useful checks:
+
+```bash
+npm run typecheck             # repo root (health canary)
+cd frontend && npm run typecheck
+cd backend && npm test
+cd frontend && npm test
+```
+
+---
+
+## FPL API Health Monitor & Backup Scraper (root `src/`)
 
 An intelligent health monitoring and backup scraper service that detects FPL API degradation and seamlessly switches to backup data sources during live matchdays.
 

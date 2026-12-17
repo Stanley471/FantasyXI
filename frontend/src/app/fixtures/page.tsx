@@ -2,6 +2,13 @@
 
 import React, { useState, useEffect } from "react";
 import { api } from "@/lib/api";
+import {
+  loadFixturesCache,
+  loadGameweeksCache,
+  saveFixturesCache,
+  saveGameweeksCache,
+} from "@/lib/indexedDbCache";
+import { isOfflineError } from "@/lib/offlineStore";
 import { Fixture, Gameweek } from "@/types";
 import { Button } from "@/components/ui/Button";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -25,50 +32,82 @@ export default function FixturesPage() {
   const [fixtures, setFixtures] = useState<Fixture[]>([]);
   const [, setIsLoadingGw] = useState<boolean>(true);
   const [isLoadingFix, setIsLoadingFix] = useState<boolean>(false);
+  const [cachedNotice, setCachedNotice] = useState<string | null>(null);
 
-  // Load gameweeks
+  // Load gameweeks (with IndexedDB offline-first fallback)
   useEffect(() => {
+    let cancelled = false;
     async function loadGameweeks() {
+      const cached = await loadGameweeksCache();
+      if (!cancelled && cached?.data?.length) {
+        setGameweeks(cached.data);
+        const current = cached.data.find((g) => g.isCurrent) || cached.data[0];
+        setSelectedGwId((prev) => prev ?? current.id);
+      }
+
       try {
         const res = await api.get<{ success: boolean; data: Gameweek[] }>("/api/v1/gameweeks");
-        if (res?.data && res.data.length > 0) {
+        if (!cancelled && res?.data && res.data.length > 0) {
           setGameweeks(res.data);
           const current = res.data.find((g) => g.isCurrent) || res.data[0];
-          setSelectedGwId(current.id);
+          setSelectedGwId((prev) => prev ?? current.id);
+          void saveGameweeksCache(res.data);
         }
       } catch (err) {
-        console.error("Failed to load gameweeks:", err);
+        if (!isOfflineError(err)) {
+          console.error("Failed to load gameweeks:", err);
+        }
       } finally {
-        setIsLoadingGw(false);
+        if (!cancelled) setIsLoadingGw(false);
       }
     }
 
     loadGameweeks();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Load fixtures when selectedGwId changes
+  // Load fixtures when selectedGwId changes (with IndexedDB offline-first cache)
   useEffect(() => {
     if (!selectedGwId) return;
+    const gwId = selectedGwId;
+    let cancelled = false;
 
     async function loadFixtures() {
       setIsLoadingFix(true);
+      const cached = await loadFixturesCache(gwId);
+      if (!cancelled && cached?.data) {
+        setFixtures(cached.data);
+        setIsLoadingFix(false);
+      }
+
       try {
         const res = await api.get<{ success: boolean; data: Fixture[] }>(
-          `/api/v1/fixtures?gameweekId=${selectedGwId}`
+          `/api/v1/fixtures?gameweekId=${gwId}`
         );
-        if (res?.data) {
+        if (!cancelled && res?.data) {
           setFixtures(res.data);
+          setCachedNotice(null);
+          void saveFixturesCache(gwId, res.data);
         }
       } catch (err) {
-        console.error("Failed to load fixtures:", err);
+        if (!cancelled && cached?.data) {
+          setCachedNotice(`Offline cache (${new Date(cached.savedAt).toLocaleTimeString()})`);
+        } else if (!isOfflineError(err)) {
+          console.error("Failed to load fixtures:", err);
+        }
       } finally {
-        setIsLoadingFix(false);
+        if (!cancelled) setIsLoadingFix(false);
       }
     }
 
     loadFixtures();
     const timer = window.setInterval(loadFixtures, 30_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [selectedGwId]);
 
   const selectedGw = gameweeks.find((g) => g.id === selectedGwId);
@@ -117,6 +156,11 @@ export default function FixturesPage() {
           <h1 className="text-2xl sm:text-3xl font-black text-slate-900 uppercase tracking-tight">
             Matchday Fixtures
           </h1>
+          {cachedNotice && (
+            <span className="inline-block mt-1.5 text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+              {cachedNotice}
+            </span>
+          )}
           <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-xl leading-relaxed">
             Follow match schedules, kickoff dates, and live fantasy scoring.
           </p>

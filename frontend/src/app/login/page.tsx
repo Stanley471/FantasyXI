@@ -14,7 +14,7 @@ import {
   usePasskeySupport,
   type PublicKeyCredentialRequestOptionsJSON,
 } from "@/lib/passkeys";
-import { IconFootball, IconGoogle, IconAlertCircle, IconCheck, IconShield } from "@/components/ui/Icons";
+import { IconFootball, IconGoogle, IconAlertCircle, IconCheck, IconShield, IconEye, IconEyeOff } from "@/components/ui/Icons";
 import { Button } from "@/components/ui/Button";
 
 interface SignedInUser {
@@ -369,7 +369,7 @@ function LoginForm() {
             </div>
 
             {/* Standard Email/Password Form */}
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} autoComplete="on" className="space-y-4">
               <div>
                 <label
                   htmlFor="email"
@@ -379,6 +379,7 @@ function LoginForm() {
                 </label>
                 <input
                   id="email"
+                  name="email"
                   type="email"
                   required
                   autoComplete="email"
@@ -402,6 +403,7 @@ function LoginForm() {
                 <div className="relative">
                   <input
                     id="password"
+                    name="password"
                     type={showPassword ? "text" : "password"}
                     required
                     autoComplete="current-password"
@@ -413,9 +415,11 @@ function LoginForm() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded text-slate-400 hover:text-slate-700 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#37003c]"
                   >
-                    {showPassword ? "Hide" : "Show"}
+                    {showPassword ? <IconEyeOff size={18} aria-hidden="true" /> : <IconEye size={18} aria-hidden="true" />}
                   </button>
                 </div>
               </div>

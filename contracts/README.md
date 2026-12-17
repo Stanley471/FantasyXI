@@ -264,19 +264,83 @@ The shared Testnet deployment used by the project is listed in the
 
 ### Upgrading an existing deployment
 
+Soroban upgrades replace the executable at the existing contract address, so
+all league, deposit, prize and treasury state is preserved. The contract wraps
+that operation in a 48 hour governance timelock plus the configured M-of-N
+signer quorum:
+
 ```bash
 # Upload the new Wasm and get its hash (does not create a new contract)
 stellar contract upload \
   --wasm target/wasm32-unknown-unknown/release/fantasyxi_escrow.wasm \
   --source-account admin --network testnet
 
+# 1. A configured signer opens the timelocked proposal.
+WASM_HASH=<WASM_HASH>
+stellar contract invoke --id fantasyxi_escrow --source-account admin --network testnet \
+  -- propose_upgrade \
+  --proposer "$(stellar keys address admin)" \
+  --new_wasm_hash "$WASM_HASH"
+
+# 2. Additional signers record their approval before execution (optional
+#    bookkeeping; execution still requires an authorized M-of-N quorum).
+stellar contract invoke --id fantasyxi_escrow --source-account signer2 --network testnet \
+  -- approve_upgrade \
+  --caller "$(stellar keys address signer2)" \
+  --wasm_hash "$WASM_HASH"
+
+# 3. Wait at least 34,560 ledgers (48 hours), then execute with quorum.
 stellar contract invoke --id fantasyxi_escrow --source-account admin --network testnet \
   -- upgrade \
-  --admin "$(stellar keys address admin)" \
-  --new_wasm_hash <WASM_HASH>
+  --approvals '["GA...ADMIN", "GB...SIGNER2"]' \
+  --new_wasm_hash "$WASM_HASH"
+
+# A pending proposal can be cancelled by any configured signer before execution.
+stellar contract invoke --id fantasyxi_escrow --source-account signer2 --network testnet \
+  -- cancel_upgrade \
+  --caller "$(stellar keys address signer2)" \
+  --wasm_hash "$WASM_HASH"
 ```
 
-Storage is preserved across upgrades.
+`propose_upgrade` rejects an all-zero WASM hash and replaces any older pending
+proposal, restarting the timelock. `get_upgrade_governance` exposes the
+proposal lifecycle (status, approvals, proposed and executed ledgers), while
+`get_upgrade_execution(index)` returns the append-only execution history.
+
+### Treasury fee reserve and withdrawals
+
+The platform fee remains hard-capped at 5% (`MAX_FEE_BPS = 500`). When
+`platform_treasury` passed to `settle` (or `settle_with_merkle_root`) equals
+the escrow contract address, the net fee is retained and tracked per asset in
+`TreasuryReserve`. Fees sent to any external treasury address continue to be
+transferred immediately for backward compatibility.
+
+Retained fees can only leave through the multisig treasury workflow:
+
+1. `set_treasury_config(approvals, epoch_duration_ledgers, max_withdrawal_bps)`
+   sets the epoch length (default 30 days, capped at 365 days) and the
+   percentage of the reserve withdrawable per epoch (default 100%, capped at
+   10,000 bps). `set_treasury_epoch_limit` optionally tightens this with an
+   absolute per-asset cap.
+2. A configured signer calls
+   `propose_treasury_withdrawal(caller, proposal_id, destination, asset, amount)`.
+   The amount is checked against the tracked reserve, already-encumbered
+   proposals and the current epoch cap, then encumbered for 48 hours.
+3. Additional configured signers call `approve_treasury_withdrawal(caller, proposal_id)`.
+4. Once the timelock has elapsed and the M-of-N threshold is met, a configured
+   signer calls `execute_treasury_withdrawal(caller, proposal_id)`. The reserve
+   and epoch spend are updated before the token transfer and the proposal is
+   marked executed. `cancel_treasury_withdrawal` releases an unexecuted
+   proposal's encumbrance.
+
+Views: `get_treasury_config`, `get_treasury_reserve`,
+`get_treasury_encumbered`, `get_treasury_epoch`, `get_treasury_epoch_spent`,
+`get_treasury_epoch_limit`, and `get_treasury_withdrawal`.
+
+The legacy `propose_fee_withdrawal` / `execute_fee_withdrawal` path remains
+available for assets without a tracked reserve, but rejects assets with a
+tracked `TreasuryReserve` entry so retained platform fees cannot bypass the
+treasury epoch caps or encumbrance accounting.
 
 ## Contract interface
 
@@ -294,8 +358,17 @@ Storage is preserved across upgrades.
 | `claim_refund(participant, league_id)` | participant | Pulls a full refund from a cancelled league |
 | `claim_prize(winner, league_id)` | winner | Pulls an allocated prize |
 | `pause(admin)` / `unpause(admin)` | admin | Emergency stop for deposits and settlement |
-| `upgrade(admin, new_wasm_hash)` | admin | Replaces the contract code in place |
-| `get_league`, `get_deposit`, `get_prize_pool`, `is_paused_view` | none | Read-only views |
+| `propose_upgrade(proposer, new_wasm_hash)` | signer | Opens a 48 hour timelocked upgrade proposal |
+| `approve_upgrade(caller, wasm_hash)` | signer | Records an additional upgrade approval |
+| `cancel_upgrade(caller, wasm_hash)` | signer | Cancels a pending upgrade before execution |
+| `upgrade(approvals, new_wasm_hash)` | M-of-N signers | Replaces contract code after quorum and timelock |
+| `set_treasury_config(approvals, epoch_duration_ledgers, max_withdrawal_bps)` | M-of-N signers | Configures treasury epoch and withdrawal cap |
+| `set_treasury_epoch_limit(approvals, asset, limit)` / `clear_treasury_epoch_limit` | M-of-N signers | Sets or clears an absolute per-epoch cap |
+| `propose_treasury_withdrawal(caller, proposal_id, destination, asset, amount)` | signer | Opens a timelocked fee-reserve withdrawal |
+| `approve_treasury_withdrawal(caller, proposal_id)` | signer | Approves a treasury withdrawal |
+| `cancel_treasury_withdrawal(caller, proposal_id)` | signer | Cancels a treasury withdrawal and releases its encumbrance |
+| `execute_treasury_withdrawal(caller, proposal_id)` | signer with quorum | Transfers an approved treasury withdrawal after 48 hours |
+| `get_league`, `get_deposit`, `get_prize_pool`, `is_paused_view`, `get_upgrade_governance`, `get_upgrade_execution`, `get_treasury_reserve`, `get_treasury_withdrawal` | none | Read-only views |
 
 `winners` is a list of `{ winner: Address, amount: i128 }`, passed to the CLI
 as JSON:
