@@ -8,6 +8,7 @@ import { ThemeProvider } from "@/context/ThemeContext";
 import { ThemeScript } from "@/components/theme/ThemeScript";
 import { AppShell } from "@/components/layout/AppShell";
 import { TelemetryProvider } from "@/components/layout/TelemetryProvider";
+import { CommandPaletteProvider } from "@/components/CommandPalette";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -63,7 +64,9 @@ export default function RootLayout({
             <WalletProvider>
               <ToastProvider>
                 <TelemetryProvider>
-                  <AppShell>{children}</AppShell>
+                  <CommandPaletteProvider>
+                    <AppShell>{children}</AppShell>
+                  </CommandPaletteProvider>
                 </TelemetryProvider>
               </ToastProvider>
             </WalletProvider>

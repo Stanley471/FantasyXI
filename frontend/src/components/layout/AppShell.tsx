@@ -145,7 +145,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         onClose={() => setIsNotificationsOpen(false)}
         onUnreadCountChange={setUnreadCount}
       />
-      />
     </div>
   );
 };
