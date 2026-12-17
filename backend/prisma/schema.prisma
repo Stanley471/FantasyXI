@@ -592,7 +592,6 @@ model League {
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
   championTrophyMints ChampionTrophyMint[]
-  playoffBrackets PlayoffBracket[]
   draftOwnerships DraftPlayerOwnership[]
   waiverClaims    WaiverClaim[]
   waiverPriorities WaiverPriority[]
