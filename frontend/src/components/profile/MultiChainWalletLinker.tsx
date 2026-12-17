@@ -317,14 +317,16 @@ export function MultiChainWalletLinker() {
       )}
 
       {/* Chain Selector Tabs */}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Wallet network">
         {CHAIN_OPTIONS.map((opt) => (
           <button
             key={opt.chain}
             type="button"
+            role="tab"
+            aria-selected={selectedChain === opt.chain}
             onClick={() => handleChainSelect(opt.chain)}
             data-testid={`chain-tab-${opt.chain}`}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors border ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#37003c] focus-visible:ring-offset-2 ${
               selectedChain === opt.chain
                 ? "bg-[#37003c] text-white border-[#37003c]"
                 : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"

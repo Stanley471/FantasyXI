@@ -5,6 +5,7 @@ import {
   getGameweekById,
   getMyGameweekHistory,
 } from "../controllers/gameweek.controller.js";
+import { getMySeasonReplay } from "../controllers/seasonReplay.controller.js";
 import { requireAuth, requirePermission } from "../middleware/authMiddleware.js";
 import { Permission } from "../types/index.js";
 
@@ -18,6 +19,14 @@ router.get("/current", getCurrentGameweek);
 
 // GET /api/v1/gameweeks/history/me
 router.get("/history/me", requireAuth, requirePermission(Permission.SQUAD_READ_OWN), getMyGameweekHistory);
+
+// GET /api/v1/gameweeks/season-replay (authenticated season replay)
+router.get(
+  "/season-replay",
+  requireAuth,
+  requirePermission(Permission.SQUAD_READ_OWN),
+  getMySeasonReplay
+);
 
 // GET /api/v1/gameweeks/:id
 router.get("/:id", getGameweekById);

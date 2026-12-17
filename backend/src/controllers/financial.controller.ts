@@ -8,6 +8,10 @@ import {
 } from "../services/financial/financialService.js";
 import { proofOfReserveService } from "../services/financial/proofOfReserveService.js";
 import { SorobanContractClient } from "../services/financial/sorobanContractClient.js";
+import {
+  estimateLeagueEntryPathPayment,
+  PathPaymentEstimateError,
+} from "../services/financial/pathPaymentEstimator.js";
 import { TransactionStatus, TransactionType } from "../types/index.js";
 
 /**
@@ -104,6 +108,69 @@ export async function getPaymentRequirement(
     }
     if (error instanceof FinancialNotFoundError) {
       res.status(404).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+}
+
+/** GET /api/v1/financial/path-payment/estimate?leagueId=...&slippageBps=... */
+export async function estimateLeagueEntryPathPaymentHandler(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
+    const rawLeagueId = req.query.leagueId ?? req.params.leagueId ?? req.body?.leagueId;
+    if (typeof rawLeagueId !== "string" || !rawLeagueId.trim()) {
+      res.status(400).json({
+        success: false,
+        message: "A leagueId query parameter is required to estimate entry payment",
+      });
+      return;
+    }
+
+    const rawSlippage = req.query.slippageBps;
+    let slippageBps: number | undefined;
+    if (rawSlippage !== undefined) {
+      if (typeof rawSlippage !== "string" || rawSlippage.trim() === "") {
+        res.status(400).json({
+          success: false,
+          message: "slippageBps must be an integer between 0 and 500 basis points",
+        });
+        return;
+      }
+      slippageBps = Number(rawSlippage);
+      if (!Number.isInteger(slippageBps)) {
+        res.status(400).json({
+          success: false,
+          message: "slippageBps must be an integer between 0 and 500 basis points",
+        });
+        return;
+      }
+    }
+
+    const estimate = await estimateLeagueEntryPathPayment({
+      leagueId: rawLeagueId.trim(),
+      slippageBps,
+    });
+    res.status(200).json({ success: true, data: estimate });
+  } catch (error) {
+    if (error instanceof PathPaymentEstimateError) {
+      const status =
+        error.code === "LEAGUE_NOT_FOUND"
+          ? 404
+          : error.code === "NO_PATH"
+            ? 422
+            : error.code === "QUOTE_EXPIRED"
+              ? 409
+              : 400;
+      res.status(status).json({ success: false, code: error.code, message: error.message });
       return;
     }
     next(error);

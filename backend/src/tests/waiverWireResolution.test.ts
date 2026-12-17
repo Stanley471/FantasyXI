@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'node:test';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import { resolveWaiverClaimsEngine, type WaiverClaim } from '../services/waiverWireService';
 
 describe('Waiver Wire Resolution Engine', () => {
@@ -34,11 +35,11 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(1);
-      expect(result.wins[0].id).toBe('claim-2');
-      expect(result.wins[0].finalBid).toBe(15);
-      expect(result.losses).toHaveLength(1);
-      expect(result.losses[0].reasonCode).toBe('outbid');
+      assert.equal(result.wins.length, 1);
+      assert.equal(result.wins[0].id, 'claim-2');
+      assert.equal(result.wins[0].finalBid, 15);
+      assert.equal(result.losses.length, 1);
+      assert.equal(result.losses[0].reasonCode, 'outbid');
     });
   });
 
@@ -75,10 +76,10 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(1);
-      expect(result.wins[0].id).toBe('claim-1');
-      expect(result.losses).toHaveLength(1);
-      expect(result.losses[0].reasonCode).toBe('outbid');
+      assert.equal(result.wins.length, 1);
+      assert.equal(result.wins[0].id, 'claim-1');
+      assert.equal(result.losses.length, 1);
+      assert.equal(result.losses[0].reasonCode, 'outbid');
     });
   });
 
@@ -114,9 +115,9 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(1);
-      expect(result.wins[0].id).toBe('claim-2'); // Earlier submission wins
-      expect(result.losses[0].reasonCode).toBe('outbid');
+      assert.equal(result.wins.length, 1);
+      assert.equal(result.wins[0].id, 'claim-2'); // Earlier submission wins
+      assert.equal(result.losses[0].reasonCode, 'outbid');
     });
   });
 
@@ -152,8 +153,8 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(1);
-      expect(result.wins[0].id).toBe('aaa'); // Lexicographically first
+      assert.equal(result.wins.length, 1);
+      assert.equal(result.wins[0].id, 'aaa'); // Lexicographically first
     });
   });
 
@@ -179,9 +180,9 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(0);
-      expect(result.invalids).toHaveLength(1);
-      expect(result.invalids[0].reasonCode).toBe('insufficient_budget');
+      assert.equal(result.wins.length, 0);
+      assert.equal(result.invalids.length, 1);
+      assert.equal(result.invalids[0].reasonCode, 'insufficient_budget');
     });
   });
 
@@ -207,9 +208,9 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(0);
-      expect(result.invalids).toHaveLength(1);
-      expect(result.invalids[0].reasonCode).toBe('roster_full');
+      assert.equal(result.wins.length, 0);
+      assert.equal(result.invalids.length, 1);
+      assert.equal(result.invalids[0].reasonCode, 'roster_full');
     });
   });
 
@@ -245,10 +246,10 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(0);
-      expect(result.invalids).toHaveLength(2);
-      expect(result.invalids[0].reasonCode).toBe('player_already_owned');
-      expect(result.invalids[1].reasonCode).toBe('player_already_owned');
+      assert.equal(result.wins.length, 0);
+      assert.equal(result.invalids.length, 2);
+      assert.equal(result.invalids[0].reasonCode, 'player_already_owned');
+      assert.equal(result.invalids[1].reasonCode, 'player_already_owned');
     });
   });
 
@@ -284,10 +285,10 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(1);
-      expect(result.wins[0].id).toBe('claim-1');
-      expect(result.losses).toHaveLength(1);
-      expect(result.losses[0].reasonCode).toBe('insufficient_budget_after_win');
+      assert.equal(result.wins.length, 1);
+      assert.equal(result.wins[0].id, 'claim-1');
+      assert.equal(result.losses.length, 1);
+      assert.equal(result.losses[0].reasonCode, 'insufficient_budget_after_win');
     });
   });
 
@@ -367,9 +368,9 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.wins).toHaveLength(2);
-      expect(result.wins.some((w) => w.id === 'c2' && w.playerToAdd === 'player-1')).toBe(true); // Highest bid
-      expect(result.wins.some((w) => w.id === 'c3' && w.playerToAdd === 'player-2')).toBe(true); // Better priority on tie
+      assert.equal(result.wins.length, 2);
+      assert.equal(result.wins.some((w) => w.id === 'c2' && w.playerToAdd === 'player-1'), true); // Highest bid
+      assert.equal(result.wins.some((w) => w.id === 'c3' && w.playerToAdd === 'player-2'), true); // Better priority on tie
     });
   });
 
@@ -409,8 +410,8 @@ describe('Waiver Wire Resolution Engine', () => {
       const resultB = resolveWaiverClaimsEngine(claimsB, priorities, budgets, rosters, owned);
 
       // Results should be identical
-      expect(resultA.wins.map((w) => w.id).sort()).toEqual(resultB.wins.map((w) => w.id).sort());
-      expect(resultA.losses.map((l) => l.id).sort()).toEqual(resultB.losses.map((l) => l.id).sort());
+      assert.deepEqual(resultA.wins.map((w) => w.id).sort(), resultB.wins.map((w) => w.id).sort());
+      assert.deepEqual(resultA.losses.map((l) => l.id).sort(), resultB.losses.map((l) => l.id).sort());
     });
   });
 
@@ -436,8 +437,8 @@ describe('Waiver Wire Resolution Engine', () => {
 
       const result = resolveWaiverClaimsEngine(claims, priorities, budgets, rosters, owned);
 
-      expect(result.invalids).toHaveLength(1);
-      expect(result.invalids[0].reasonCode).toBe('insufficient_budget');
+      assert.equal(result.invalids.length, 1);
+      assert.equal(result.invalids[0].reasonCode, 'insufficient_budget');
     });
   });
 });

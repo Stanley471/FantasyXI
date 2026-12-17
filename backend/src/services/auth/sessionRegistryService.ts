@@ -16,6 +16,9 @@ import { sessionRevocationBloom } from "./sessionRevocationBloom.js";
 import { l1Get, l1Set, l1Revoke, l1Clear } from "./sessionL1Cache.js";
 import { publishSessionEvent } from "./sessionStreamSync.js";
 
+/** Minimum idle time between sliding-expiry renewals / heartbeats (5 minutes). */
+const HEARTBEAT_INTERVAL_MS = 300_000;
+
 export interface DeviceInfo {
   browser: string;
   os: string;
@@ -35,6 +38,8 @@ export interface UserSession {
   isRevoked: boolean;
   revokedAt?: Date;
   revocationReason?: string;
+  /** Sliding-expiration window in ms; each heartbeat renews expiresAt to now + ttlMs. */
+  ttlMs?: number;
 }
 
 export interface SessionRevocationEvent {
@@ -127,6 +132,7 @@ export class SessionRegistryService {
       lastActiveAt: now,
       expiresAt,
       isRevoked: false,
+      ttlMs: ttlSeconds * 1000,
     };
 
     this.sessions.set(sessionId, session);
@@ -182,6 +188,27 @@ export class SessionRegistryService {
   }
 
   /**
+   * Sliding expiration (#439): when a session has been idle for more than the
+   * heartbeat interval, renew its expiry to now + ttl, refresh L1 and
+   * broadcast a SESSION_HEARTBEAT so other nodes extend their L1 entries.
+   */
+  private slideSession(session: UserSession, now: Date): void {
+    if (now.getTime() - session.lastActiveAt.getTime() <= HEARTBEAT_INTERVAL_MS) return;
+    session.lastActiveAt = now;
+    if (session.ttlMs) {
+      session.expiresAt = new Date(now.getTime() + session.ttlMs);
+    }
+    l1Set(session.id, session.userId, session.expiresAt);
+    void publishSessionEvent({
+      type: "SESSION_HEARTBEAT",
+      sessionId: session.id,
+      userId: session.userId,
+      expiresAt: session.expiresAt.getTime(),
+      publishedAt: now.getTime(),
+    });
+  }
+
+  /**
    * Checks whether a session ID is currently valid (not revoked and not expired).
    *
    * Fast path (Issue #439):
@@ -197,19 +224,9 @@ export class SessionRegistryService {
     if (l1Entry !== undefined) {
       if (!l1Entry.valid || l1Entry.userId !== userId) return false;
 
-      // Sliding expiry heartbeat: publish to Redis Streams at most once every 5 min
-      const now = new Date();
+      // Sliding expiry heartbeat: renew + publish at most once per interval
       const session = this.sessions.get(sessionId);
-      if (session && now.getTime() - session.lastActiveAt.getTime() > 300_000) {
-        session.lastActiveAt = now;
-        void publishSessionEvent({
-          type: "SESSION_HEARTBEAT",
-          sessionId,
-          userId,
-          expiresAt: session.expiresAt.getTime(),
-          publishedAt: now.getTime(),
-        });
-      }
+      if (session) this.slideSession(session, new Date());
       return true;
     }
 
@@ -239,11 +256,8 @@ export class SessionRegistryService {
       return false;
     }
 
-    // Update lastActiveAt periodically (e.g. at most once every 5 mins)
-    const now = new Date();
-    if (now.getTime() - session.lastActiveAt.getTime() > 300_000) {
-      session.lastActiveAt = now;
-    }
+    // Sliding expiration (at most once per heartbeat interval)
+    this.slideSession(session, new Date());
 
     // Populate L1 for future fast-path hits
     l1Set(sessionId, userId, session.expiresAt);

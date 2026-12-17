@@ -2,11 +2,13 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   Account,
+  Address,
   Keypair,
   SorobanDataBuilder,
   StrKey,
   nativeToScVal,
   rpc,
+  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { SorobanContractClient } from "../services/financial/sorobanContractClient.js";
@@ -27,7 +29,10 @@ function successSimulation(retval: xdr.ScVal = xdr.ScVal.scvVoid()) {
   };
 }
 
-function createMockServer(simulations: any[]) {
+function createMockServer(
+  simulations: any[],
+  confirmationValue: xdr.ScVal = nativeToScVal(42, { type: "u32" })
+) {
   const calls = { hashes: [] as string[], simulate: 0, send: [] as string[], getTransaction: 0 };
   const server: any = {
     calls,
@@ -35,9 +40,9 @@ function createMockServer(simulations: any[]) {
     simulateTransaction: async () => simulations[calls.simulate++],
     sendTransaction: async (tx: any) => {
       calls.send.push(tx.operations[0].type);
-      return { status: "PENDING", hash: Buffer.from(tx.hash()).toString("hex") };
-      calls.hashes.push(Buffer.from(tx.hash()).toString("hex"));
-      return { status: "PENDING", hash: calls.hashes.at(-1) };
+      const hash = Buffer.from(tx.hash()).toString("hex");
+      calls.hashes.push(hash);
+      return { status: "PENDING", hash };
     },
     getTransaction: async () =>
       ++calls.getTransaction % 2 === 1
@@ -48,7 +53,7 @@ function createMockServer(simulations: any[]) {
         : {
             status: rpc.Api.GetTransactionStatus.SUCCESS,
             ledger: 101,
-            returnValue: nativeToScVal(42, { type: "u32" }),
+            returnValue: confirmationValue,
           },
   };
   return server;
@@ -151,6 +156,8 @@ describe("SorobanContractClient RPC pipeline", () => {
       () => emptyRead.getTokenBalanceForAudit(admin.publicKey()),
       /no token balance value/
     );
+  });
+
   it("returns a fee estimate for a deposit without signing or submitting", async () => {
     const server = createMockServer([successSimulation()]);
     const result = await createClient(server).simulateDepositTransaction(
@@ -204,6 +211,175 @@ describe("SorobanContractClient RPC pipeline", () => {
       error: "Simulation failed: HostError: insufficient balance",
     });
     assert.deepEqual(server.calls.send, []);
+  });
+
+  it("invokes claim_prizes with every league ID in one transaction", async () => {
+    const server = createMockServer(
+      [successSimulation(nativeToScVal(2, { type: "u32" }))],
+      nativeToScVal(2, { type: "u32" })
+    );
+    let hostFunction: any;
+    const send = server.sendTransaction;
+    server.sendTransaction = async (tx: any) => {
+      hostFunction = tx.operations[0].func;
+      return send(tx);
+    };
+
+    const res = await createClient(server).claimPrizes(admin.secret(), admin.publicKey(), [7, 8]);
+    assert.equal(res.success, true);
+    assert.equal(res.returnValue, 2);
+
+    const invocation = hostFunction.invokeContract();
+    assert.equal(invocation.functionName().toString(), "claim_prizes");
+    const args = invocation.args();
+    assert.equal(args.length, 2);
+    assert.equal(Address.fromScVal(args[0]).toString(), admin.publicKey());
+    assert.deepEqual(scValToNative(args[1]), [7n, 8n]);
+  });
+
+  it("rejects empty, duplicate, negative and oversized batch claims before submitting", async () => {
+    const server = createMockServer([]);
+    const client = createClient(server);
+    const tooMany = Array.from({ length: 51 }, (_, index) => index + 1);
+
+    for (const leagueIds of [[], [7, 7], [-1], tooMany]) {
+      const res = await client.claimPrizes(admin.secret(), admin.publicKey(), leagueIds);
+      assert.equal(res.success, false);
+    }
+    assert.equal(server.calls.simulate, 0);
+    assert.deepEqual(server.calls.send, []);
+  });
+
+  it("configures the optional yield adapter and encodes an absent vault as void", async () => {
+    const server = createMockServer([successSimulation(), successSimulation()]);
+    const captured: any[] = [];
+    const send = server.sendTransaction;
+    server.sendTransaction = async (tx: any) => {
+      captured.push(tx.operations[0].func.invokeContract());
+      return send(tx);
+    };
+    const client = createClient(server);
+
+    await client.configureYieldAdapter(admin.secret(), admin.publicKey(), CONTRACT_ID, 1_000, true);
+    await client.configureYieldAdapter(admin.secret(), admin.publicKey(), null, 0, false);
+
+    const enabled = captured[0];
+    assert.equal(enabled.functionName().toString(), "configure_yield_adapter");
+    const enabledArgs = enabled.args();
+    assert.equal(Address.fromScVal(enabledArgs[0]).toString(), admin.publicKey());
+    assert.equal(Address.fromScVal(enabledArgs[1]).toString(), CONTRACT_ID);
+    assert.equal(scValToNative(enabledArgs[2]), 1_000);
+    assert.equal(scValToNative(enabledArgs[3]), true);
+
+    const disabledArgs = captured[1].args();
+    assert.equal(disabledArgs[1].switch().name, "scvVoid");
+    assert.equal(scValToNative(disabledArgs[2]), 0);
+    assert.equal(scValToNative(disabledArgs[3]), false);
+  });
+
+  it("invokes yield season lifecycle entrypoints with the expected arguments", async () => {
+    const simulations = Array.from({ length: 7 }, () => successSimulation());
+    const server = createMockServer(simulations);
+    const names: string[] = [];
+    const argsById: xdr.ScVal[][] = [];
+    const send = server.sendTransaction;
+    server.sendTransaction = async (tx: any) => {
+      const invocation = tx.operations[0].func.invokeContract();
+      names.push(invocation.functionName().toString());
+      argsById.push(invocation.args());
+      return send(tx);
+    };
+    const client = createClient(server);
+
+    await client.openYieldSeason(admin.secret(), admin.publicKey(), 7n, CONTRACT_ID);
+    await client.fundYieldSeason(admin.secret(), admin.publicKey(), 7n, 1_000n);
+    await client.rebalanceYieldSeason(admin.secret(), admin.publicKey(), 7n);
+    await client.recallYieldSeason(admin.secret(), admin.publicKey(), 7n, 250n);
+    await client.sweepYieldSeason(admin.secret(), admin.publicKey(), 7n, admin.publicKey());
+    await client.closeYieldSeason(admin.secret(), admin.publicKey(), 7n, admin.publicKey());
+
+    assert.deepEqual(names, [
+      "open_yield_season",
+      "fund_yield_season",
+      "rebalance_yield_season",
+      "recall_yield_season",
+      "sweep_yield_season",
+      "close_yield_season",
+    ]);
+    assert.equal(scValToNative(argsById[0][2]), CONTRACT_ID);
+    assert.equal(scValToNative(argsById[1][2]), 1_000n);
+    assert.equal(scValToNative(argsById[3][2]), 250n);
+    assert.equal(Address.fromScVal(argsById[4][2]).toString(), admin.publicKey());
+    assert.equal(Address.fromScVal(argsById[5][2]).toString(), admin.publicKey());
+  });
+
+  it("decodes yield adapter configuration, season state and live position value", async () => {
+    const configVal = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("enabled"),
+        val: xdr.ScVal.scvBool(true),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("vault"),
+        val: new Address(CONTRACT_ID).toScVal(),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("reserve_bps"),
+        val: nativeToScVal(1_000, { type: "u32" }),
+      }),
+    ]);
+    const seasonVal = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("asset"),
+        val: new Address(CONTRACT_ID).toScVal(),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("closed"),
+        val: xdr.ScVal.scvBool(false),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("deployed_principal"),
+        val: nativeToScVal(900n, { type: "i128" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("idle_principal"),
+        val: nativeToScVal(100n, { type: "i128" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("opened_at"),
+        val: nativeToScVal(1_800_000_000, { type: "u64" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("realized_yield"),
+        val: nativeToScVal(25n, { type: "i128" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("total_principal"),
+        val: nativeToScVal(1_000n, { type: "i128" }),
+      }),
+    ]);
+    const server = createMockServer([
+      successSimulation(configVal),
+      successSimulation(seasonVal),
+      successSimulation(nativeToScVal(1_025n, { type: "i128" })),
+    ]);
+    const client = createClient(server);
+
+    assert.deepEqual(await client.getYieldAdapterConfig(), {
+      enabled: true,
+      vault: CONTRACT_ID,
+      reserve_bps: 1_000,
+    });
+    assert.deepEqual(await client.getYieldSeason(7), {
+      asset: CONTRACT_ID,
+      total_principal: 1_000n,
+      idle_principal: 100n,
+      deployed_principal: 900n,
+      realized_yield: 25n,
+      closed: false,
+      opened_at: 1_800_000_000,
+    });
+    assert.equal(await client.getYieldPositionValue(7), 1_025n);
   });
 });
 
