@@ -56,8 +56,11 @@ import {
   createStellarLedgerTelemetryExporter,
   type StellarLedgerTelemetryExporter,
 } from "./services/financial/stellarLedgerTelemetryExporter.js";
+import { initializeOpenTelemetry } from "./telemetry/otel.js";
 
 dotenv.config();
+
+initializeOpenTelemetry();
 
 const apolloServer = new ApolloServer({
   typeDefs,

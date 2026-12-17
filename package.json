@@ -9,6 +9,9 @@
     "dev": "ts-node src/index.ts",
     "test": "jest",
     "test:chaos": "jest --testPathPattern=chaos",
+    "load:test": "node --test loadtests/gameweek-deadline.test.js",
+    "load:test:gameweek": "k6 run loadtests/gameweek-deadline.js",
+    "load:smoke:gameweek": "k6 run --env STAGE=smoke loadtests/gameweek-deadline.js",
     "lint": "eslint src/**/*.ts",
     "typecheck": "tsc --noEmit"
   },
