@@ -19,22 +19,13 @@ import { MiniLeagueFormTable } from "@/components/leagues/MiniLeagueFormTable";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
-<<<<<<< HEAD
 import { ActivityFeed } from "@/components/league/ActivityFeed";
-=======
-<<<<<<< HEAD
 import { CommissionerPanel } from "@/components/league/CommissionerPanel";
-=======
 import { DisputeReview } from "@/components/league/DisputeReview";
->>>>>>> origin/main
->>>>>>> origin/main
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
-<<<<<<< HEAD
 import { YieldEstimator } from "@/components/escrow/YieldEstimator";
-=======
 import { Sep24Modal } from "@/components/stellar/Sep24Modal";
->>>>>>> origin/main
 import { InvitationManager } from "@/components/leagues/InvitationManager";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { getOnChainLeague, OnChainLeagueState } from "@/lib/stellar/sorobanAudit";
@@ -673,9 +664,8 @@ export default function LeagueDetailPage({
             </ErrorBoundary>
           </div>
 
-<<<<<<< HEAD
           {user && (isMember || isCreator) && <ActivityFeed leagueId={league.id} />}
-=======
+
           <ErrorBoundary
             name="LeagueFormTable"
             fallbackTitle="Form table encountered an error"
@@ -683,7 +673,6 @@ export default function LeagueDetailPage({
           >
             <MiniLeagueFormTable leagueId={league.id} currentUserId={user?.id} />
           </ErrorBoundary>
->>>>>>> origin/main
 
           {user && (isMember || isCreator) && (
             <ErrorBoundary
@@ -698,11 +687,8 @@ export default function LeagueDetailPage({
 
         {/* Right 1 Col: Prize Payout Calculator & Rules */}
         <div className="space-y-6">
-<<<<<<< HEAD
           {isCreator && <CommissionerPanel leagueId={league.id} />}
-=======
           {isCreator && <DisputeReview leagueId={league.id} />}
->>>>>>> origin/main
 
           {league.isPrivate && isCreator && league.status === LeagueStatus.UPCOMING && (
             <InvitationManager leagueId={league.id} />
