@@ -505,6 +505,7 @@ model League {
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
+  playoffBrackets PlayoffBracket[]
 
   @@index([status, isPrivate])
   @@index([entryFee])
@@ -1775,5 +1776,4 @@ model FplThrottleTelemetry {
 
   @@index([endpointKey, recordedAt(sort: Desc)])
   @@map("fpl_throttle_telemetry")
-}
 }
