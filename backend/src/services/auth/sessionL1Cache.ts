@@ -73,6 +73,28 @@ export function l1Set(sessionId: string, userId: string, sessionExpiresAt: Date)
 }
 
 /**
+ * Like `l1Set`, but never overwrites a live revocation tombstone.  Used for
+ * events arriving from the Redis stream: a delayed SESSION_CREATED or
+ * SESSION_HEARTBEAT must not resurrect a session that was already revoked.
+ * Returns true when the entry was written.
+ */
+export function l1SetUnlessRevoked(
+  sessionId: string,
+  userId: string,
+  sessionExpiresAt: Date,
+): boolean {
+  const existing = cache.peek(sessionId);
+  if (existing && !existing.valid) return false;
+  l1Set(sessionId, userId, sessionExpiresAt);
+  return true;
+}
+
+/** Configured upper bound on the number of cached entries. */
+export function l1MaxSize(): number {
+  return MAX_SIZE;
+}
+
+/**
  * Writes a revocation tombstone so subsequent lookups for `sessionId`
  * immediately return "invalid" without network I/O for up to TOMBSTONE_TTL_MS.
  */

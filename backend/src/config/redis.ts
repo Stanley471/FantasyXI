@@ -149,6 +149,59 @@ export function createRedisClient(
   }
 }
 
+export type RedisStartupStatus = "disabled" | "available" | "unavailable";
+
+/**
+ * Probes the optional Redis connection once at application startup (#731).
+ *
+ * Redis is optional: when it is disabled or unreachable the API still starts
+ * and every Redis-backed feature falls back to in-memory behaviour. This
+ * function never throws and never blocks startup longer than `timeoutMs`; it
+ * only logs a clear warning so operators know the degraded mode is active.
+ */
+export async function warnIfRedisUnavailable(
+  timeoutMs = 3000,
+  client: Pick<RedisType, "ping" | "connect" | "status"> | null = getRedisClient(),
+): Promise<RedisStartupStatus> {
+  if (!client) {
+    console.warn(
+      "[Redis] Redis is disabled (REDIS_ENABLED=false). Running with in-memory fallbacks: " +
+        "caches, rate limits and cross-node session sync are node-local only.",
+    );
+    return "disabled";
+  }
+
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const probe = (async () => {
+      if (client.status === "wait" || client.status === "end") {
+        await client.connect();
+      }
+      return client.ping();
+    })();
+    // Avoid an unhandled rejection if the probe loses the race below.
+    probe.catch(() => undefined);
+    await Promise.race([
+      probe,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`no response within ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+      }),
+    ]);
+    return "available";
+  } catch (err) {
+    console.warn(
+      `[Redis] Optional Redis connection is unavailable at startup: ${(err as Error).message}. ` +
+        "The API will continue with in-memory fallbacks; cross-node features are degraded until Redis recovers.",
+    );
+    return "unavailable";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Returns the singleton Redis client instance or null if Redis is disabled.
  */

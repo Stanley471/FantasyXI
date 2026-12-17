@@ -7,6 +7,8 @@ import {
   createClientId,
   dropDeliveredDrafts,
   mergeMessages,
+  applyUpdate,
+  updatePinned,
   reconnectDelay,
   TERMINAL_CLOSE_CODES,
 } from "@/lib/chat";
@@ -15,7 +17,7 @@ import { ChatConnectionState, ChatEntry, ChatMessage } from "@/types";
 interface HistoryResponse {
   success: boolean;
   data: ChatMessage[];
-  meta: { hasMore: boolean };
+  meta: { hasMore: boolean; pinned?: ChatMessage[] };
 }
 
 type ServerFrame =
@@ -42,6 +44,10 @@ export interface UseLeagueChatResult {
   send: (body: string) => void;
   retry: (clientId: string) => void;
   loadOlder: () => void;
+  pinned: ChatMessage[];
+  actionError: string | null;
+  react: (messageId: string, emoji: string) => void;
+  pin: (messageId: string, pinned: boolean) => void;
 }
 
 /**
@@ -58,6 +64,9 @@ export function useLeagueChat(leagueId: string, currentUser: { id: string; usern
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+
+  const [pinned, setPinned] = useState<ChatMessage[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   /** True once the server has authenticated this socket ("ready" frame) */
@@ -78,6 +87,25 @@ export function useLeagueChat(leagueId: string, currentUser: { id: string; usern
     setMessages((current) => mergeMessages(current, incoming));
   }, []);
 
+  const applyChange = useCallback((update: ChatMessage) => {
+    setMessages((current) => applyUpdate(current, update));
+    setPinned((current) => updatePinned(current, update));
+  }, []);
+
+  const change = useCallback(
+    (request: Promise<{ data: ChatMessage }>) => {
+      setActionError(null);
+      request
+        .then((res) => applyChange(res.data))
+        .catch((err) => setActionError(err instanceof ApiError ? err.message : "That did not work. Please try again."));
+    },
+    [applyChange]
+  );
+  const messageUrl = (id: string) =>
+    `/api/v1/leagues/${encodeURIComponent(leagueId)}/chat/messages/${encodeURIComponent(id)}`;
+  const react = (id: string, emoji: string) => change(api.post(`${messageUrl(id)}/reactions`, { emoji }));
+  const pin = (id: string, value: boolean) => change(api.put(`${messageUrl(id)}/pin`, { pinned: value }));
+
   const markFailed = useCallback((predicate: (m: ChatEntry) => boolean, error: string, lostInFlight = false) => {
     setMessages((current) =>
       current.map((m) =>
@@ -90,6 +118,7 @@ export function useLeagueChat(leagueId: string, currentUser: { id: string; usern
     try {
       const res = await api.get<HistoryResponse>(`/api/v1/leagues/${encodeURIComponent(leagueId)}/chat/messages`);
       setMessages((current) => dropDeliveredDrafts(mergeMessages(current, res.data), userRef.current.id));
+      setPinned(res.meta.pinned ?? []);
       // Re-syncs after a reconnect only fill gaps; the first page decides whether older history exists
       if (!loadedFirstPage.current) {
         loadedFirstPage.current = true;
@@ -135,7 +164,8 @@ export function useLeagueChat(leagueId: string, currentUser: { id: string; usern
             setConnection("open");
             break;
           case "message":
-            merge([frame.message]);
+            if (frame.message.updated) applyChange(frame.message);
+            else merge([frame.message]);
             break;
           case "ack":
             merge([{ ...frame.message, clientId: frame.clientId }]);
@@ -174,7 +204,7 @@ export function useLeagueChat(leagueId: string, currentUser: { id: string; usern
       readyRef.current = false;
       socket?.close(1000, "Leaving chat");
     };
-  }, [leagueId, fetchLatest, merge, markFailed]);
+  }, [leagueId, fetchLatest, merge, markFailed, applyChange]);
 
   const deliver = useCallback(
     (entry: ChatEntry) => {
@@ -244,5 +274,5 @@ export function useLeagueChat(leagueId: string, currentUser: { id: string; usern
       .finally(() => setIsLoadingOlder(false));
   }, [leagueId, merge, isLoadingOlder]);
 
-  return { messages, connection, unavailableReason, historyError, hasMore, isLoadingOlder, send, retry, loadOlder };
+  return { messages, connection, unavailableReason, historyError, hasMore, isLoadingOlder, send, retry, loadOlder, pinned, actionError, react, pin };
 }

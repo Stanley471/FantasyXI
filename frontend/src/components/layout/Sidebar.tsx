@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
+import { useLocale } from "@/context/LocaleContext";
 import { FantasyXILogo } from "@/components/ui/FantasyXILogo";
 import {
   IconFootball,
@@ -21,18 +22,19 @@ import {
 export const Sidebar: React.FC = () => {
   const pathname = usePathname();
   const { user, isAuthenticated, logout } = useAuth();
+  const { t } = useLocale();
 
   const navItems = [
-    { label: "Dashboard", href: "/", icon: IconFootball },
-    { label: "My Leagues", href: "/leagues", icon: IconTrophy },
-    { label: "Create League", href: "/leagues/create", icon: IconPlus },
-    { label: "My Team", href: "/team", icon: IconFootball },
-    { label: "Leaderboard", href: "/leaderboard", icon: IconMedal },
-    { label: "Fixtures", href: "/fixtures", icon: IconCalendar },
-    { label: "Players", href: "/players", icon: IconUsers },
-    { label: "Analytics", href: "/analytics", icon: IconChart },
+    { label: t("nav.dashboard"), href: "/", icon: IconFootball },
+    { label: t("nav.leagues"), href: "/leagues", icon: IconTrophy },
+    { label: t("nav.createLeague"), href: "/leagues/create", icon: IconPlus },
+    { label: t("nav.team"), href: "/team", icon: IconFootball },
+    { label: t("nav.leaderboard"), href: "/leaderboard", icon: IconMedal },
+    { label: t("nav.fixtures"), href: "/fixtures", icon: IconCalendar },
+    { label: t("nav.players"), href: "/players", icon: IconUsers },
+    { label: t("nav.analytics"), href: "/analytics", icon: IconChart },
     { label: "Escrow Yield", href: "/escrow/yield", icon: IconTrendingUp },
-    { label: "Profile", href: "/profile", icon: IconUser },
+    { label: t("nav.profile"), href: "/profile", icon: IconUser },
   ];
 
   const isActive = (href: string) => {

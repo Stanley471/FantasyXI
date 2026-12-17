@@ -20,6 +20,7 @@ import { MembershipStatus } from "../../types/index.js";
 
 export const KNOCKOUT_BRACKET_SIZES = [2, 4, 8, 16, 32, 64] as const;
 export const MAX_KNOCKOUT_PARTICIPANTS = 64;
+const KNOCKOUT_STAGE_FILTER = { OR: [{ cupStage: null }, { cupStage: "KNOCKOUT" }] };
 
 export class TournamentValidationError extends Error {
   constructor(message: string) {
@@ -391,6 +392,7 @@ export class TournamentBracketService {
       where: { leagueId, gameweekId, isCup: true, isFinished: false },
     });
     if (fixtures.length === 0) return { settled: 0 };
+    const knockoutFixtures = fixtures.filter((fixture: any) => fixture.cupStage !== "GROUP");
 
     const memberIds = [
       ...new Set<string>(fixtures.flatMap((f: any) => [f.homeMemberId, f.awayMemberId].filter(Boolean))),
@@ -408,7 +410,9 @@ export class TournamentBracketService {
     const pointsBySquad = new Map<string, number>(scores.map((s: any) => [s.squadId, s.points]));
     const scoreOf = (memberId: string) => pointsBySquad.get(squadByMember.get(memberId) ?? "") ?? 0;
 
-    const tied = fixtures.some((f: any) => f.awayMemberId && scoreOf(f.homeMemberId) === scoreOf(f.awayMemberId));
+    const tied = knockoutFixtures.some(
+      (f: any) => f.awayMemberId && scoreOf(f.homeMemberId) === scoreOf(f.awayMemberId)
+    );
     const tieStats = tied
       ? await (this.loadTieBreakStats ?? this.defaultTieBreakStats.bind(this))(squadIds, gameweekId)
       : new Map<string, TieBreakStats>();
@@ -418,6 +422,13 @@ export class TournamentBracketService {
       for (const fixture of fixtures) {
         const homeScore = scoreOf(fixture.homeMemberId);
         const awayScore = fixture.awayMemberId ? scoreOf(fixture.awayMemberId) : null;
+        if (fixture.cupStage === "GROUP") {
+          await tx.leagueFixture.update({
+            where: { id: fixture.id },
+            data: { homeScore, awayScore, isFinished: true },
+          });
+          continue;
+        }
         const resolution = resolveKnockoutMatch({
           home: fixture.homeMemberId,
           away: fixture.awayMemberId,
@@ -440,6 +451,7 @@ export class TournamentBracketService {
       }
     });
 
+    if (knockoutFixtures.length === 0) return { settled: fixtures.length };
     const advance = await this.advanceKnockoutRound(leagueId, gameweekId);
     return { settled: fixtures.length, ...advance };
   }
@@ -453,7 +465,7 @@ export class TournamentBracketService {
     gameweekId: number
   ): Promise<Omit<KnockoutSettlementResult, "settled">> {
     const round = await this.db.leagueFixture.findMany({
-      where: { leagueId, gameweekId, isCup: true },
+      where: { leagueId, gameweekId, isCup: true, ...KNOCKOUT_STAGE_FILTER },
     });
     if (round.length === 0 || round.some((f: any) => !f.isFinished)) return {};
 
@@ -464,7 +476,7 @@ export class TournamentBracketService {
     const nextRound = (bySlot[0].playoffRound ?? 1) + 1;
     const nextGameweekId = gameweekId + 1;
     const already = await this.db.leagueFixture.count({
-      where: { leagueId, gameweekId: nextGameweekId, isCup: true },
+      where: { leagueId, gameweekId: nextGameweekId, isCup: true, ...KNOCKOUT_STAGE_FILTER },
     });
     if (already > 0) return {};
 
@@ -486,7 +498,7 @@ export class TournamentBracketService {
   /** Cup bracket for display, grouped by round. */
   public async getKnockoutBracket(leagueId: string) {
     const fixtures = await this.db.leagueFixture.findMany({
-      where: { leagueId, isCup: true },
+      where: { leagueId, isCup: true, ...KNOCKOUT_STAGE_FILTER },
       orderBy: [{ playoffRound: "asc" }, { playoffSlot: "asc" }],
     });
     if (fixtures.length === 0) return { rounds: [] as unknown[], champion: null as string | null };

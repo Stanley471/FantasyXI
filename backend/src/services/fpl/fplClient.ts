@@ -453,6 +453,10 @@ export class FplClient {
       goals_scored: number;
       assists: number;
       clean_sheets: number;
+      influence?: string;
+      creativity?: string;
+      threat?: string;
+      ict_index?: string;
       form?: string;
       status?: string;
       news?: string;
@@ -512,6 +516,10 @@ export class FplClient {
         bps: number;
         bonus: number;
         total_points: number;
+        influence?: string | number | null;
+        creativity?: string | number | null;
+        threat?: string | number | null;
+        ict_index?: string | number | null;
       };
       explain: Array<{
         fixture: number;

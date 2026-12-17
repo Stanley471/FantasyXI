@@ -6,6 +6,7 @@ extern crate self as fantasyxi_escrow;
 #[cfg(test)]
 extern crate std;
 pub mod shielded_batcher;
+pub mod yield_escrow;
 pub use shielded_batcher::{
     BatchExecutionReport, BatcherConfig, QuarantinedPayout, QueuedPayout, ShieldedBatch,
     ShieldedOutput, MAX_BATCH_SIZE,
@@ -15,6 +16,7 @@ use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Bytes,
     BytesN, Env, Symbol, Vec,
 };
+pub use yield_escrow::{YieldAdapterConfig, YieldEscrowError, YieldSeasonState, MAX_RESERVE_BPS};
 
 const DAY_IN_LEDGERS: u32 = 17280;
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
@@ -31,6 +33,7 @@ pub const DEFAULT_TREASURY_EPOCH_LEDGERS: u32 = 30 * DAY_IN_LEDGERS;
 pub const MAX_TREASURY_EPOCH_LEDGERS: u32 = 365 * DAY_IN_LEDGERS;
 pub const MAX_TREASURY_WITHDRAWAL_BPS: u32 = 10_000;
 pub const EMERGENCY_UNPAUSE_DELAY_SECONDS: u64 = 24 * 60 * 60;
+pub const MAX_BATCH_CLAIM_LEAGUES: u32 = 50;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -297,6 +300,8 @@ pub enum DataKey {
     TreasuryEpochLimit(Address),
     TreasuryEpochSpent(Address, u64),
     TreasuryWithdrawal(u64),
+    YieldAdapterConfig,
+    YieldSeason(u64),
 }
 
 /// # Issue #83: Soroban Escrow Smart Contract for Fantasy Leagues
@@ -1886,6 +1891,86 @@ impl FantasyXIEscrow {
             .publish((symbol_short!("claimed"), league_id), (winner, amount));
 
         Ok(())
+    }
+
+    /// Winner claims prizes across multiple settled leagues in one atomic transaction.
+    /// All leagues are validated before any token transfer so a bad entry aborts the
+    /// whole batch without partially claiming the winner's other prizes.
+    pub fn claim_prizes(
+        env: Env,
+        winner: Address,
+        league_ids: Vec<u64>,
+    ) -> Result<u32, EscrowError> {
+        Self::ensure_operational(&env)?;
+        winner.require_auth();
+
+        let count = league_ids.len();
+        if count == 0 {
+            return Err(EscrowError::EmptyBatch);
+        }
+        if count > MAX_BATCH_CLAIM_LEAGUES {
+            return Err(EscrowError::InvalidBatchConfig);
+        }
+
+        for (index, league_id) in league_ids.iter().enumerate() {
+            for (other_index, other_id) in league_ids.iter().enumerate() {
+                if index < other_index && league_id == other_id {
+                    return Err(EscrowError::InvalidBatchConfig);
+                }
+            }
+        }
+
+        for league_id in league_ids.iter() {
+            if Self::is_league_frozen_internal(&env, league_id) {
+                return Err(EscrowError::ContractPaused);
+            }
+            Self::check_settlement_claim_ready(&env, league_id)?;
+
+            let claim_key = DataKey::ClaimablePrize(league_id, winner.clone());
+            if !env.storage().persistent().has(&claim_key) {
+                return Err(EscrowError::NoClaimablePrize);
+            }
+            if !env.storage().persistent().has(&DataKey::League(league_id)) {
+                return Err(EscrowError::LeagueNotFound);
+            }
+        }
+
+        for league_id in league_ids.iter() {
+            let claim_key = DataKey::ClaimablePrize(league_id, winner.clone());
+            let amount: i128 = env
+                .storage()
+                .persistent()
+                .get(&claim_key)
+                .ok_or(EscrowError::NoClaimablePrize)?;
+
+            let league_key = DataKey::League(league_id);
+            let league: LeagueState = env
+                .storage()
+                .persistent()
+                .get(&league_key)
+                .ok_or(EscrowError::LeagueNotFound)?;
+
+            env.storage().persistent().extend_ttl(
+                &league_key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+
+            let token_client = token::Client::new(&env, &league.asset);
+            token_client.transfer(&env.current_contract_address(), &winner, &amount);
+
+            env.storage().persistent().remove(&claim_key);
+
+            env.events().publish(
+                (symbol_short!("claimed"), league_id),
+                (winner.clone(), amount),
+            );
+        }
+
+        env.events()
+            .publish((symbol_short!("batch_clm"), winner), (league_ids, count));
+
+        Ok(count)
     }
 
     /// Admin settles the league using an off-chain computed Merkle root.
@@ -3934,6 +4019,95 @@ impl FantasyXIEscrow {
             preimage_secret,
         )
     }
+
+    /// Configures the optional DeFi vault used to route idle season escrow funds.
+    /// Disabled by default; enabling requires a non-zero vault address.
+    pub fn configure_yield_adapter(
+        env: Env,
+        admin: Address,
+        vault: Option<Address>,
+        reserve_bps: u32,
+        enabled: bool,
+    ) -> Result<(), YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        yield_escrow::configure_yield_adapter(&env, vault, reserve_bps, enabled)
+    }
+
+    pub fn get_yield_adapter_config(env: Env) -> Option<YieldAdapterConfig> {
+        yield_escrow::get_yield_adapter_config(&env)
+    }
+
+    pub fn open_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        asset: Address,
+    ) -> Result<(), YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        yield_escrow::open_yield_season(&env, season_id, asset)
+    }
+
+    pub fn fund_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        amount: i128,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::fund_yield_season(&env, &admin, season_id, amount)
+    }
+
+    pub fn rebalance_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::rebalance_yield_season(&env, season_id)
+    }
+
+    pub fn recall_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        amount: i128,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::recall_yield_season(&env, season_id, amount)
+    }
+
+    pub fn sweep_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        destination: Address,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::sweep_yield_season(&env, season_id, destination)
+    }
+
+    pub fn close_yield_season(
+        env: Env,
+        admin: Address,
+        season_id: u64,
+        destination: Address,
+    ) -> Result<i128, YieldEscrowError> {
+        Self::require_admin(&env, &admin)?;
+        Self::ensure_operational(&env)?;
+        yield_escrow::close_yield_season(&env, season_id, destination)
+    }
+
+    pub fn get_yield_season(env: Env, season_id: u64) -> Option<YieldSeasonState> {
+        yield_escrow::get_yield_season(&env, season_id)
+    }
+
+    pub fn get_yield_position_value(env: Env, season_id: u64) -> Result<i128, YieldEscrowError> {
+        yield_escrow::get_yield_position_value(&env, season_id)
+    }
 }
 
 impl FantasyXIEscrow {
@@ -4050,6 +4224,125 @@ mod test {
         // Double settlement must fail
         let result = client.try_settle(&admin, &200, &winners, &treasury, &5_000_000);
         assert_eq!(result, Err(Ok(EscrowError::AlreadySettled)));
+    }
+
+    #[test]
+    fn test_batch_claim_prizes_across_multiple_leagues() {
+        let (env, admin, token_addr, client) = setup_test();
+        let token_admin_client = token::StellarAssetClient::new(&env, &token_addr);
+        let token_client = token::Client::new(&env, &token_addr);
+        let winner = Address::generate(&env);
+        let loser = Address::generate(&env);
+        let treasury = Address::generate(&env);
+
+        token_admin_client.mint(&winner, &50_000_000);
+        token_admin_client.mint(&loser, &100_000_000);
+
+        client.create_league(&admin, &501, &50_000_000, &token_addr);
+        client.create_league(&admin, &502, &100_000_000, &token_addr);
+        client.deposit(&winner, &501);
+        client.deposit(&loser, &502);
+
+        let winners_501 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 47_500_000,
+            },
+        ];
+        let winners_502 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 95_000_000,
+            },
+        ];
+        client.settle(&admin, &501, &winners_501, &treasury, &2_500_000);
+        client.settle(&admin, &502, &winners_502, &treasury, &5_000_000);
+
+        let league_ids = vec![&env, 501_u64, 502_u64];
+        let claimed = client.claim_prizes(&winner, &league_ids);
+        assert_eq!(claimed, 2);
+        assert_eq!(token_client.balance(&winner), 142_500_000);
+        assert_eq!(client.get_prize_pool(&501), 50_000_000);
+
+        // Claim keys are consumed; re-running the batch must fail.
+        assert_eq!(
+            client.try_claim_prizes(&winner, &league_ids),
+            Err(Ok(EscrowError::NoClaimablePrize))
+        );
+        assert_eq!(token_client.balance(&winner), 142_500_000);
+    }
+
+    #[test]
+    fn test_batch_claim_prizes_rejects_invalid_batches_atomically() {
+        let (env, admin, token_addr, client) = setup_test();
+        let token_admin_client = token::StellarAssetClient::new(&env, &token_addr);
+        let token_client = token::Client::new(&env, &token_addr);
+        let winner = Address::generate(&env);
+        let loser = Address::generate(&env);
+        let treasury = Address::generate(&env);
+
+        token_admin_client.mint(&winner, &50_000_000);
+        token_admin_client.mint(&loser, &100_000_000);
+        client.create_league(&admin, &503, &50_000_000, &token_addr);
+        client.create_league(&admin, &504, &100_000_000, &token_addr);
+        client.deposit(&winner, &503);
+        client.deposit(&loser, &504);
+
+        let winners_503 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 47_500_000,
+            },
+        ];
+        let winners_504 = vec![
+            &env,
+            WinnerPayout {
+                winner: winner.clone(),
+                amount: 95_000_000,
+            },
+        ];
+        client.settle(&admin, &503, &winners_503, &treasury, &2_500_000);
+        client.settle(&admin, &504, &winners_504, &treasury, &5_000_000);
+
+        assert_eq!(
+            client.try_claim_prizes(&winner, &Vec::new(&env)),
+            Err(Ok(EscrowError::EmptyBatch))
+        );
+        assert_eq!(
+            client.try_claim_prizes(&winner, &vec![&env, 503_u64, 503_u64]),
+            Err(Ok(EscrowError::InvalidBatchConfig))
+        );
+        let mut too_many = Vec::new(&env);
+        for id in 0..(MAX_BATCH_CLAIM_LEAGUES + 1) {
+            too_many.push_back(id as u64);
+        }
+        assert_eq!(
+            client.try_claim_prizes(&winner, &too_many),
+            Err(Ok(EscrowError::InvalidBatchConfig))
+        );
+
+        // One missing league aborts the whole batch before any transfer.
+        assert_eq!(
+            client.try_claim_prizes(&winner, &vec![&env, 503_u64, 999_u64]),
+            Err(Ok(EscrowError::NoClaimablePrize))
+        );
+        assert_eq!(token_client.balance(&winner), 0);
+
+        client.pause(&admin);
+        assert_eq!(
+            client.try_claim_prizes(&winner, &vec![&env, 503_u64, 504_u64]),
+            Err(Ok(EscrowError::ContractPaused))
+        );
+        client.unpause(&admin);
+
+        assert_eq!(
+            client.claim_prizes(&winner, &vec![&env, 503_u64, 504_u64]),
+            2
+        );
+        assert_eq!(token_client.balance(&winner), 142_500_000);
     }
 
     #[test]

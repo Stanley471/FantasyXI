@@ -11,6 +11,8 @@ import {
   l1Delete,
   l1Clear,
   l1Size,
+  l1MaxSize,
+  l1SetUnlessRevoked,
 } from "../services/auth/sessionL1Cache.js";
 
 describe("L1 Session Cache (Issue #439)", () => {
@@ -85,5 +87,36 @@ describe("L1 Session Cache (Issue #439)", () => {
 
     l1Clear();
     assert.equal(l1Size(), 0);
+  });
+});
+
+describe("L1 Session Cache — bounds and tombstone safety (Issue #439)", () => {
+  beforeEach(() => {
+    l1Clear();
+  });
+
+  it("never exceeds the configured maximum size (LRU eviction)", () => {
+    const max = l1MaxSize();
+    const expiresAt = new Date(Date.now() + 60_000);
+    for (let i = 0; i < max + 500; i++) {
+      l1Set(`bound-${i}`, "user", expiresAt);
+    }
+    assert.ok(l1Size() <= max, `size ${l1Size()} must stay <= ${max}`);
+    // Oldest entries evicted, newest retained
+    assert.equal(l1Get("bound-0"), undefined);
+    assert.ok(l1Get(`bound-${max + 499}`));
+  });
+
+  it("l1SetUnlessRevoked does not overwrite a tombstone", () => {
+    l1Revoke("sid-t");
+    const written = l1SetUnlessRevoked("sid-t", "user", new Date(Date.now() + 60_000));
+    assert.equal(written, false);
+    assert.equal(l1Get("sid-t")?.valid, false);
+  });
+
+  it("l1SetUnlessRevoked writes when no tombstone exists", () => {
+    const written = l1SetUnlessRevoked("sid-new", "user", new Date(Date.now() + 60_000));
+    assert.equal(written, true);
+    assert.equal(l1Get("sid-new")?.valid, true);
   });
 });

@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { api, ApiError } from "@/lib/api";
+import { loadLeagueStandingsCache, saveLeagueStandingsCache } from "@/lib/indexedDbCache";
+import { isOfflineError } from "@/lib/offlineStore";
 import {
   League,
   LeagueStandingsEntry,
@@ -13,12 +15,22 @@ import {
   LeagueStatus,
 } from "@/types";
 import { StandingsTable } from "@/components/leagues/StandingsTable";
+import { MiniLeagueFormTable } from "@/components/leagues/MiniLeagueFormTable";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
+<<<<<<< HEAD
+import { CommissionerPanel } from "@/components/league/CommissionerPanel";
+=======
+import { DisputeReview } from "@/components/league/DisputeReview";
+>>>>>>> origin/main
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
+<<<<<<< HEAD
 import { YieldEstimator } from "@/components/escrow/YieldEstimator";
+=======
+import { Sep24Modal } from "@/components/stellar/Sep24Modal";
+>>>>>>> origin/main
 import { InvitationManager } from "@/components/leagues/InvitationManager";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { getOnChainLeague, OnChainLeagueState } from "@/lib/stellar/sorobanAudit";
@@ -35,6 +47,7 @@ import {
   IconAlertCircle,
   IconChevronLeft,
   IconShield,
+  IconArrowRightLeft,
 } from "@/components/ui/Icons";
 
 export default function LeagueDetailPage({
@@ -64,6 +77,7 @@ export default function LeagueDetailPage({
   const [isJoining, setIsJoining] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
+  const [showSep24Modal, setShowSep24Modal] = useState<boolean>(false);
   const [liveSquadUserId, setLiveSquadUserId] = useState<string | null>(null);
   const [onChainLeague, setOnChainLeague] = useState<OnChainLeagueState | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -87,8 +101,17 @@ export default function LeagueDetailPage({
     league?.status === LeagueStatus.ACTIVE
   );
 
-  // Load league data, standings, and user squads
+  // Load league data, standings (with IndexedDB offline-first cache), and user squads
   const loadLeagueData = useCallback(async () => {
+    const cachedStandings = await loadLeagueStandingsCache(leagueId);
+    if (cachedStandings?.data) {
+      setStandings(cachedStandings.data.standings);
+      if (cachedStandings.data.completedGameweeks) {
+        setCompletedGameweeks(cachedStandings.data.completedGameweeks);
+        setSelectedGameweekId((prev) => prev ?? cachedStandings.data.completedGameweeks?.at(-1)?.id ?? null);
+      }
+    }
+
     try {
       // 1. Fetch league details
       const lgRes = await api.get<{ success: boolean; data: League }>(
@@ -105,11 +128,17 @@ export default function LeagueDetailPage({
       }>(`/api/v1/leagues/${leagueId}/standings`);
       if (stdRes?.data) {
         const data = Array.isArray(stdRes.data) ? stdRes.data : stdRes.data;
-        setStandings(Array.isArray(data) ? data : data.standings);
-        if (!Array.isArray(data) && data.completedGameweeks) {
-          setCompletedGameweeks(data.completedGameweeks);
-          setSelectedGameweekId(data.completedGameweeks.at(-1)?.id ?? null);
+        const nextStandings = Array.isArray(data) ? data : data.standings;
+        const nextCompleted = !Array.isArray(data) ? data.completedGameweeks : undefined;
+        setStandings(nextStandings);
+        if (nextCompleted) {
+          setCompletedGameweeks(nextCompleted);
+          setSelectedGameweekId(nextCompleted.at(-1)?.id ?? null);
         }
+        void saveLeagueStandingsCache(leagueId, {
+          standings: nextStandings,
+          completedGameweeks: nextCompleted,
+        });
       }
 
       // 3. Fetch user's squads if logged in
@@ -375,7 +404,7 @@ export default function LeagueDetailPage({
           className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-400 font-semibold transition-colors"
         >
           <IconChevronLeft className="w-4 h-4" />
-          <span>Back to All Leagues</span>
+          <span>Back to Leagues</span>
         </Link>
       </div>
 
@@ -449,6 +478,22 @@ export default function LeagueDetailPage({
           </div>
         </div>
 
+        {league.isPrivate &&
+          (league.squadBudget != null || league.maxPlayersPerClub != null) && (
+            <div className="flex flex-wrap gap-2 pt-3 text-[11px] text-slate-400">
+              {league.squadBudget != null && (
+                <span className="px-2.5 py-1 rounded-md bg-slate-950/60 border border-slate-800">
+                  Squad budget: £{Number(league.squadBudget).toFixed(1)}m
+                </span>
+              )}
+              {league.maxPlayersPerClub != null && (
+                <span className="px-2.5 py-1 rounded-md bg-slate-950/60 border border-slate-800">
+                  Max per club: {league.maxPlayersPerClub}
+                </span>
+              )}
+            </div>
+          )}
+
         {/* User Status / Action Bar */}
         <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -500,6 +545,18 @@ export default function LeagueDetailPage({
           </div>
 
           <div className="flex items-center gap-2">
+            {isAuthenticated && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={() => setShowSep24Modal(true)}
+                className="uppercase font-bold tracking-wide text-xs"
+              >
+                <IconArrowRightLeft className="h-3.5 w-3.5" />
+                Fiat USDC
+              </Button>
+            )}
             {!isAuthenticated ? (
               <Link href={`/login?returnTo=/leagues/${leagueId}`}>
                 <Button variant="primary" size="md" className="uppercase font-bold tracking-wide text-xs">
@@ -612,19 +669,33 @@ export default function LeagueDetailPage({
             </ErrorBoundary>
           </div>
 
+          <ErrorBoundary
+            name="LeagueFormTable"
+            fallbackTitle="Form table encountered an error"
+            resetKeys={[leagueId]}
+          >
+            <MiniLeagueFormTable leagueId={league.id} currentUserId={user?.id} />
+          </ErrorBoundary>
+
           {user && (isMember || isCreator) && (
             <ErrorBoundary
               name="LeagueChat"
               fallbackTitle="League chat temporarily unavailable"
               resetKeys={[league.id]}
             >
-              <LeagueChat leagueId={league.id} currentUser={{ id: user.id, username: user.username }} />
+              <LeagueChat leagueId={league.id} isCommissioner={isCreator} currentUser={{ id: user.id, username: user.username }} />
             </ErrorBoundary>
           )}
         </div>
 
         {/* Right 1 Col: Prize Payout Calculator & Rules */}
         <div className="space-y-6">
+<<<<<<< HEAD
+          {isCreator && <CommissionerPanel leagueId={league.id} />}
+=======
+          {isCreator && <DisputeReview leagueId={league.id} />}
+>>>>>>> origin/main
+
           {league.isPrivate && isCreator && league.status === LeagueStatus.UPCOMING && (
             <InvitationManager leagueId={league.id} />
           )}
@@ -731,6 +802,12 @@ export default function LeagueDetailPage({
           }}
         />
       )}
+
+      <Sep24Modal
+        isOpen={showSep24Modal}
+        onClose={() => setShowSep24Modal(false)}
+        initialAccount={null}
+      />
     </div>
   );
 }
