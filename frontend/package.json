@@ -9,7 +9,7 @@
     "lint": "eslint",
     "type-check": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/tests/toast.test.ts src/tests/leagueChat.test.tsx src/tests/leaderboard.test.tsx src/tests/dragAndDropSubstitutions.test.ts src/tests/walletModal.test.ts src/tests/offlineQueue.test.ts src/tests/offlineSync.test.ts src/tests/livePitch.test.tsx src/tests/countdownTimer.test.tsx src/tests/copyButton.test.tsx src/tests/offlineIndicator.test.tsx src/tests/playerCompareModal.test.tsx src/tests/playerStatusBadge.test.tsx src/tests/notificationDrawer.test.tsx src/tests/playerPickerModal.test.tsx src/tests/focusTrap.test.tsx src/tests/standingsExport.test.ts",
+    "test": "tsx --test src/tests/toast.test.ts src/tests/leagueChat.test.tsx src/tests/leaderboard.test.tsx src/tests/dragAndDropSubstitutions.test.ts src/tests/walletModal.test.ts src/tests/offlineQueue.test.ts src/tests/offlineSync.test.ts src/tests/livePitch.test.tsx src/tests/countdownTimer.test.tsx src/tests/copyButton.test.tsx src/tests/offlineIndicator.test.tsx src/tests/playerCompareModal.test.tsx src/tests/playerStatusBadge.test.tsx src/tests/notificationDrawer.test.tsx src/tests/playerPickerModal.test.tsx src/tests/focusTrap.test.tsx src/tests/standingsExport.test.ts src/tests/pathPaymentPreview.test.ts src/tests/paymentModalFlow.test.tsx",
     "test:e2e": "playwright test"
   },
   "dependencies": {

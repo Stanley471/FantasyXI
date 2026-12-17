@@ -48,6 +48,12 @@ import {
 import { createConnectionLeakDetector } from "./services/monitoring/connectionLeakDetector.js";
 import { startSessionStreamSubscriber, stopSessionStreamSubscriber } from "./services/auth/sessionStreamSync.js";
 import { outboxRelayWorker } from "./services/outbox/outboxRelayWorker.js";
+import { fplTrackingDaemon } from "./workers/fplTrackingDaemon.js";
+import { injuryAlertService } from "./services/notifications/injuryAlertService.js";
+import {
+  createStellarLedgerTelemetryExporter,
+  type StellarLedgerTelemetryExporter,
+} from "./services/financial/stellarLedgerTelemetryExporter.js";
 
 dotenv.config();
 
@@ -176,6 +182,22 @@ app.get(
   }
 );
 
+// Real-time Stellar ledger close time and base fee snapshot (issue #631)
+app.get(
+  "/api/health/stellar/ledger",
+  requireAuth,
+  requirePermission(Permission.SYSTEM_HEALTH_READ),
+  (_req: Request, res: Response) => {
+    const snapshot = stellarLedgerTelemetry?.getSnapshot() ?? null;
+    const healthy = snapshot?.healthy === true;
+    res.status(healthy ? 200 : 503).json({
+      success: healthy,
+      data: snapshot,
+      timestamp: new Date().toISOString(),
+    });
+  }
+);
+
 // ============================================================
 // Metrics Endpoint (Prometheus)
 // ============================================================
@@ -233,6 +255,7 @@ let sorobanEventIngestion: SorobanEventIngestionService | null = null;
 let stellarStream: StellarStreamService | null = null;
 let chatAdapter: Awaited<ReturnType<typeof initRedisChat>> = null;
 const connectionLeakDetector = createConnectionLeakDetector();
+let stellarLedgerTelemetry: StellarLedgerTelemetryExporter | null = null;
 
 async function startServer(): Promise<void> {
   connectionLeakDetector?.start();
@@ -251,7 +274,19 @@ async function startServer(): Promise<void> {
     stellarStream = await createStellarStreamService();
     stellarStream?.start();
   }
+  // Real-time ledger close time and base fee exporter (issue #631)
+  if (
+    process.env.NODE_ENV !== "test" &&
+    process.env.STELLAR_LEDGER_TELEMETRY_ENABLED !== "false"
+  ) {
+    stellarLedgerTelemetry = createStellarLedgerTelemetryExporter();
+    stellarLedgerTelemetry.start();
+  }
   await eventFanout.start();
+  if (process.env.DATABASE_URL && process.env.FPL_TRACKING_ENABLED !== "false") {
+    injuryAlertService.start();
+    fplTrackingDaemon.start();
+  }
   chatAdapter = await initRedisChat();
   await apolloServer.start();
   app.use(
@@ -353,7 +388,10 @@ process.on("SIGTERM", () => {
   partitionRotationWorker.stop();
   sorobanEventIngestion?.stop();
   stellarStream?.stop();
+  stellarLedgerTelemetry?.stop();
   outboxRelayWorker.stop();
+  injuryAlertService.stop();
+  fplTrackingDaemon.stop();
   // Persist buffered financial audit entries before exiting
   stopJobQueue()
     .finally(() => transactionCoordinator.stop())
