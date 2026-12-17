@@ -32,6 +32,7 @@ import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
 <<<<<<< HEAD
 import { YieldEstimator } from "@/components/escrow/YieldEstimator";
+import { EscrowAuditTrail } from "@/components/escrow/EscrowAuditTrail";
 =======
 import { Sep24Modal } from "@/components/stellar/Sep24Modal";
 >>>>>>> origin/main
@@ -756,6 +757,8 @@ export default function LeagueDetailPage({
                 {depositEvidence && <a href={`${stellarExpertBase}/tx/${depositEvidence.txHash}`} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Your deposit tx</a>}
                 {depositEvidence?.ledgerSeq && <a href={`${stellarExpertBase}/ledger/${depositEvidence.ledgerSeq}`} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Ledger #{depositEvidence.ledgerSeq}</a>}
               </div>
+
+              <EscrowAuditTrail leagueId={String(league.id)} />
             </div>
           )}
 
