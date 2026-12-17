@@ -46,6 +46,7 @@ import {
   type StellarStreamService,
 } from "./services/financial/stellarStreamService.js";
 import { createConnectionLeakDetector } from "./services/monitoring/connectionLeakDetector.js";
+import { GracefulShutdownManager } from "./services/monitoring/gracefulShutdown.js";
 import { startSessionStreamSubscriber, stopSessionStreamSubscriber } from "./services/auth/sessionStreamSync.js";
 import { outboxRelayWorker } from "./services/outbox/outboxRelayWorker.js";
 
@@ -64,7 +65,33 @@ app.set("trust proxy", 1);
 // Middleware
 // ============================================================
 
+const shutdownManager = new GracefulShutdownManager({
+  drainTimeoutMs: Number(process.env.SHUTDOWN_DRAIN_TIMEOUT_MS || 10_000),
+  onCleanup: async () => {
+    partitionRotationWorker.stop();
+    sorobanEventIngestion?.stop();
+    stellarStream?.stop();
+    outboxRelayWorker.stop();
+    await stopJobQueue().catch(() => undefined);
+    await Promise.allSettled([
+      Promise.resolve(transactionCoordinator.stop()),
+      Promise.resolve(jwtKeyRotationService.stop()),
+      Promise.resolve(chatSocketServer?.close()),
+      Promise.resolve(notificationSocketServer?.close()),
+      Promise.resolve(financialAuditLog.close()),
+      Promise.resolve(liveSocketServer?.close()),
+      Promise.resolve(chatAdapter?.close()),
+      Promise.resolve(eventFanout.close()),
+      Promise.resolve(stopSessionStreamSubscriber()),
+      Promise.resolve(closeRedisClient()),
+      Promise.resolve(connectionLeakDetector?.stop()),
+    ]);
+  },
+  onExit: (code) => process.exit(code),
+});
+
 // Metrics collection middleware (must be early to capture all requests)
+app.use(shutdownManager.middleware());
 app.use(metricsMiddleware);
 
 app.use(
@@ -322,6 +349,7 @@ async function startServer(): Promise<void> {
   });
 
   // Real-time league chat and user notifications share the HTTP server's port
+  shutdownManager.attachServer(httpServer);
   chatSocketServer = attachChatSocketServer(httpServer, { passthroughPaths: [NOTIFICATION_SOCKET_PATH, LIVE_SOCKET_PATH] });
   notificationSocketServer = attachNotificationSocketServer(httpServer);
   liveSocketServer = attachLiveSocketServer(httpServer);
@@ -347,23 +375,8 @@ startServer().catch((error) => {
   process.exitCode = 1;
 });
 
-process.on("SIGTERM", () => {
-  partitionRotationWorker.stop();
-  sorobanEventIngestion?.stop();
-  stellarStream?.stop();
-  outboxRelayWorker.stop();
-  // Persist buffered financial audit entries before exiting
-  stopJobQueue()
-    .finally(() => transactionCoordinator.stop())
-    .finally(() => jwtKeyRotationService.stop())
-    .finally(() => chatSocketServer?.close())
-    .finally(() => notificationSocketServer?.close())
-    .finally(() => financialAuditLog.close())
-    .finally(() => liveSocketServer?.close())
-    .finally(() => chatAdapter?.close())
-    .finally(() => eventFanout.close())
-    .finally(() => stopSessionStreamSubscriber())
-    .finally(() => closeRedisClient())
-    .finally(() => connectionLeakDetector?.stop())
-    .finally(() => process.exit(0));
-});
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    void shutdownManager.shutdown(signal);
+  });
+}
