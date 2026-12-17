@@ -82,5 +82,17 @@ jobs:
       - name: Run stateful escrow invariant suite
         run: cargo test --verbose --test escrow_state_machine_invariants
 
+      - name: Run Soroban gas and footprint profiler
+        env:
+          SOROBAN_GAS_PROFILE_OUTPUT: target/soroban-gas-footprint-report.json
+        run: cargo test --verbose --test gas_footprint_profile -- --nocapture
+
+      - name: Upload Soroban gas and footprint report
+        uses: actions/upload-artifact@v4
+        with:
+          name: soroban-gas-footprint-report
+          path: contracts/target/soroban-gas-footprint-report.json
+          if-no-files-found: error
+
       - name: Build contract for wasm32 release target
         run: cargo build --target wasm32-unknown-unknown --release --verbose

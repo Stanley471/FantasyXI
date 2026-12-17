@@ -327,6 +327,10 @@ export interface League {
   inviteCode: string | null;
   /** Private leagues are invitation-only and hidden from public search */
   isPrivate: boolean;
+  /** Optional private-league override for squad cost in £m */
+  squadBudget?: number | null;
+  /** Optional private-league override for maximum players from one club */
+  maxPlayersPerClub?: number | null;
   maxMembers: number;
   minMembers: number;
   currentMembers: number;
@@ -418,6 +422,45 @@ export interface LeagueStandingsEntry {
   joinedAt: string;
   /** Which official rule (if any) broke a tie on totalPoints with another squad. */
   tieBreak?: "transfers" | "goalsScored" | "goalsConceded" | null;
+}
+
+export type LeagueFormTableWindow = 3 | 5 | 10;
+
+export interface LeagueFormTableEntry {
+  rank: number;
+  previousRank: number | null;
+  /** Positive means the manager moved up in the rolling form table. */
+  rankDelta: number;
+  userId: string;
+  username: string;
+  squadId: string;
+  squadName: string;
+  membershipStatus: MembershipStatus;
+  formPoints: number;
+  averagePoints: number;
+  bestGameweekPoints: number;
+  gameweekScores: Array<{
+    gameweekId: number;
+    gameweekName: string;
+    points: number;
+  }>;
+  pointsHistory: number[];
+  rankHistory: number[];
+  joinedAt: string;
+  tieBreak?: "transfers" | "goalsScored" | "goalsConceded" | null;
+}
+
+export interface LeagueFormTableResponse {
+  league: {
+    id: string;
+    name: string;
+    status: LeagueStatus;
+    startGameweek: { id: number; name: string };
+    endGameweek: { id: number; name: string };
+  };
+  window: LeagueFormTableWindow;
+  gameweeks: Array<{ id: number; name: string }>;
+  entries: LeagueFormTableEntry[];
 }
 
 // ============================================================
@@ -617,6 +660,51 @@ export interface Transaction {
   stellarTxHash: string | null;
   status: TransactionStatus;
   createdAt: string;
+}
+
+export type Sep24TransactionKind = "deposit" | "withdraw";
+
+export interface Sep24AssetInfo {
+  code: string;
+  issuer: string;
+  enabled: boolean;
+  authenticationRequired: boolean;
+  minAmount: number | null;
+  maxAmount: number | null;
+  feeFixed: number | null;
+  feePercent: number | null;
+  fields: Record<string, unknown>;
+}
+
+export interface Sep24Info {
+  anchorUrl: string;
+  homeDomain: string | null;
+  assetCode: string;
+  assetIssuer: string;
+  deposit: Sep24AssetInfo | null;
+  withdraw: Sep24AssetInfo | null;
+  pollIntervalMs: number;
+}
+
+export interface Sep24Session {
+  id: string;
+  anchorTransactionId: string;
+  kind: Sep24TransactionKind;
+  assetCode: string;
+  assetIssuer: string;
+  amount: string;
+  account: string;
+  interactiveUrl: string;
+  moreInfoUrl: string | null;
+  status: string;
+  stellarTransactionId: string | null;
+  externalTransactionId: string | null;
+  message: string | null;
+  lastPolledAt: string | null;
+  completedAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ============================================================

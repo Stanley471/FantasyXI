@@ -25,6 +25,10 @@ import {
   DoubleGameweekAdvisorNotFoundError,
   DoubleGameweekAdvisorValidationError,
 } from "../services/fpl/doubleGameweekAdvisorService.js";
+import {
+  rateMyTeamService,
+  RateMyTeamNotFoundError,
+} from "../services/squad/rateMyTeamService.js";
 
 /**
  * Squad Controller.
@@ -91,6 +95,33 @@ export async function getSquadById(
         success: false,
         message: error.message,
       });
+      return;
+    }
+    next(error);
+  }
+}
+
+/**
+ * GET /api/v1/squads/:id/rate-my-team?horizon=5
+ * Tactical breakdown of squad balance, fixture difficulty, captaincy and risk.
+ */
+export async function getRateMyTeam(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const horizon = req.query.horizon === undefined ? 5 : Number(req.query.horizon);
+    if (!Number.isInteger(horizon) || horizon < 1 || horizon > 10) {
+      res.status(400).json({ success: false, message: "horizon must be between 1 and 10" });
+      return;
+    }
+
+    const report = await rateMyTeamService.analyzeSquad(req.params.id as string, horizon);
+    res.status(200).json({ success: true, data: report });
+  } catch (error) {
+    if (error instanceof RateMyTeamNotFoundError) {
+      res.status(404).json({ success: false, message: error.message });
       return;
     }
     next(error);

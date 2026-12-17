@@ -89,6 +89,25 @@ export interface WinnerPayoutParam {
   amount: string; // stroops as string e.g. "171000000"
 }
 
+export const MAX_BATCH_CLAIM_LEAGUES = 50;
+export const MAX_YIELD_RESERVE_BPS = 10_000;
+
+export interface OnChainYieldAdapterConfig {
+  enabled: boolean;
+  vault: string | null;
+  reserve_bps: number;
+}
+
+export interface OnChainYieldSeasonState {
+  asset: string;
+  total_principal: bigint;
+  idle_principal: bigint;
+  deployed_principal: bigint;
+  realized_yield: bigint;
+  closed: boolean;
+  opened_at: number;
+}
+
 export interface InvocationResult {
   success: boolean;
   txHash?: string;
@@ -438,12 +457,20 @@ export class SorobanContractClient {
     return nativeToScVal(BigInt(value), { type: "u64" });
   }
 
-  private static i128(value: bigint | string): xdr.ScVal {
+  private static i128(value: bigint | string | number): xdr.ScVal {
     return nativeToScVal(BigInt(value), { type: "i128" });
   }
 
   private static address(value: string): xdr.ScVal {
     return new Address(value).toScVal();
+  }
+
+  private static optionalAddress(value?: string | null): xdr.ScVal {
+    return value ? SorobanContractClient.address(value) : xdr.ScVal.scvVoid();
+  }
+
+  private static isSorobanAddress(value: string): boolean {
+    return StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value);
   }
 
   /** WinnerPayout struct -> ScMap with keys in lexicographic order. */
@@ -1090,6 +1117,213 @@ export class SorobanContractClient {
       ],
       beforeSubmit
     );
+  }
+
+  /**
+   * Claim prizes from multiple settled leagues in one Soroban transaction.
+   * Mirrors the contract's atomic `claim_prizes(winner, league_ids)` entrypoint.
+   */
+  public async claimPrizes(
+    claimantSecret: string,
+    claimantPublic: string,
+    leagueIds: Array<number | bigint>,
+    beforeSubmit?: (hash: string, envelope: string) => Promise<void>
+  ): Promise<InvocationResult> {
+    if (leagueIds.length === 0) {
+      return this.failure("At least one league ID is required for a batch claim");
+    }
+    if (leagueIds.length > MAX_BATCH_CLAIM_LEAGUES) {
+      return this.failure(`Batch claim supports at most ${MAX_BATCH_CLAIM_LEAGUES} leagues`);
+    }
+    const normalized: bigint[] = [];
+    for (const leagueId of leagueIds) {
+      if (typeof leagueId === "number" && (!Number.isSafeInteger(leagueId) || leagueId < 0)) {
+        return this.failure("League IDs must be non-negative integers");
+      }
+      const normalizedId = BigInt(leagueId);
+      if (normalizedId < 0n) {
+        return this.failure("League IDs must be non-negative");
+      }
+      normalized.push(normalizedId);
+    }
+    if (new Set(normalized.map((leagueId) => leagueId.toString())).size !== normalized.length) {
+      return this.failure("League IDs must be unique within a batch claim");
+    }
+
+    const leagueIdsScVal = xdr.ScVal.scvVec(
+      normalized.map((leagueId) => SorobanContractClient.u64(leagueId))
+    );
+    return this.invoke(
+      claimantSecret,
+      this.escrowContractId,
+      "claim_prizes",
+      [SorobanContractClient.address(claimantPublic), leagueIdsScVal],
+      beforeSubmit
+    );
+  }
+
+  /**
+   * Configure the optional yield adapter. Passing `enabled=false` keeps season
+   * escrow funds idle, while enabling requires a valid vault address.
+   */
+  public async configureYieldAdapter(
+    adminSecret: string,
+    adminPublic: string,
+    vault: string | null,
+    reserveBps: number,
+    enabled: boolean
+  ): Promise<InvocationResult> {
+    if (!Number.isInteger(reserveBps) || reserveBps < 0 || reserveBps > MAX_YIELD_RESERVE_BPS) {
+      return this.failure(`reserveBps must be an integer between 0 and ${MAX_YIELD_RESERVE_BPS}`);
+    }
+    if (vault !== null && !SorobanContractClient.isSorobanAddress(vault)) {
+      return this.failure("A valid Stellar vault account or contract address is required");
+    }
+    if (enabled && !vault) {
+      return this.failure("A vault address is required when enabling the yield adapter");
+    }
+
+    return this.invoke(adminSecret, this.escrowContractId, "configure_yield_adapter", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.optionalAddress(vault),
+      nativeToScVal(reserveBps, { type: "u32" }),
+      nativeToScVal(enabled, { type: "bool" }),
+    ]);
+  }
+
+  public async getYieldAdapterConfig(): Promise<OnChainYieldAdapterConfig | null> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_yield_adapter_config",
+      []
+    );
+    if (!result.success || !result.returnValue) {
+      return null;
+    }
+    const config = result.returnValue as Record<string, unknown>;
+    return {
+      enabled: Boolean(config.enabled),
+      vault: config.vault ? String(config.vault) : null,
+      reserve_bps: Number(config.reserve_bps),
+    };
+  }
+
+  public async openYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    asset: string
+  ): Promise<InvocationResult> {
+    if (!SorobanContractClient.isSorobanAddress(asset)) {
+      return this.failure("A valid Stellar asset account or contract address is required");
+    }
+    return this.invoke(adminSecret, this.escrowContractId, "open_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  public async fundYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    amount: bigint | string | number
+  ): Promise<InvocationResult> {
+    return this.invoke(adminSecret, this.escrowContractId, "fund_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.i128(amount),
+    ]);
+  }
+
+  public async rebalanceYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(adminSecret, this.escrowContractId, "rebalance_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+    ]);
+  }
+
+  public async recallYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    amount: bigint | string | number
+  ): Promise<InvocationResult> {
+    return this.invoke(adminSecret, this.escrowContractId, "recall_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.i128(amount),
+    ]);
+  }
+
+  public async sweepYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    destination: string
+  ): Promise<InvocationResult> {
+    if (!SorobanContractClient.isSorobanAddress(destination)) {
+      return this.failure("A valid Stellar destination account or contract address is required");
+    }
+    return this.invoke(adminSecret, this.escrowContractId, "sweep_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.address(destination),
+    ]);
+  }
+
+  public async closeYieldSeason(
+    adminSecret: string,
+    adminPublic: string,
+    seasonId: number | bigint,
+    destination: string
+  ): Promise<InvocationResult> {
+    if (!SorobanContractClient.isSorobanAddress(destination)) {
+      return this.failure("A valid Stellar destination account or contract address is required");
+    }
+    return this.invoke(adminSecret, this.escrowContractId, "close_yield_season", [
+      SorobanContractClient.address(adminPublic),
+      SorobanContractClient.u64(seasonId),
+      SorobanContractClient.address(destination),
+    ]);
+  }
+
+  public async getYieldSeason(
+    seasonId: number | bigint
+  ): Promise<OnChainYieldSeasonState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_yield_season", [
+      SorobanContractClient.u64(seasonId),
+    ]);
+    if (!result.success || !result.returnValue) {
+      return null;
+    }
+    const season = result.returnValue as Record<string, unknown>;
+    return {
+      asset: String(season.asset),
+      total_principal: BigInt((season.total_principal as bigint) ?? 0n),
+      idle_principal: BigInt((season.idle_principal as bigint) ?? 0n),
+      deployed_principal: BigInt((season.deployed_principal as bigint) ?? 0n),
+      realized_yield: BigInt((season.realized_yield as bigint) ?? 0n),
+      closed: Boolean(season.closed),
+      opened_at: Number(season.opened_at ?? 0),
+    };
+  }
+
+  public async getYieldPositionValue(seasonId: number | bigint): Promise<bigint> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_yield_position_value",
+      [SorobanContractClient.u64(seasonId)]
+    );
+    if (!result.success) {
+      throw new Error(`Unable to read yield position value: ${result.error ?? "unknown RPC error"}`);
+    }
+    return BigInt((result.returnValue as bigint) ?? 0n);
   }
 
   /**

@@ -5,6 +5,9 @@ import {
   getSwissCurrentRound,
   advanceSwissRound,
   resolveSwissRound,
+  createHybridCup,
+  getHybridCup,
+  resolveHybridCupGroupStage,
 } from "../controllers/league.controller.js";
 import {
   createLeague,
@@ -13,6 +16,7 @@ import {
   joinLeague,
   getLeagueMembers,
   getLeagueStandings,
+  getLeagueFormTable,
   getH2HStandings,
   cancelLeague,
   streamLeagueLive,
@@ -83,6 +87,9 @@ router.get("/:id/members", optionalAuth, getLeagueMembers);
 
 // GET /api/v1/leagues/:id/standings (Public: view league standings; optionalAuth, issue #511)
 router.get("/:id/standings", optionalAuth, getLeagueStandings);
+
+// GET /api/v1/leagues/:id/form-table?window=5 (Public: rolling form over completed weeks)
+router.get("/:id/form-table", optionalAuth, getLeagueFormTable);
 
 // GET /api/v1/leagues/:id/live (Public: stream live standings and matchday events; optionalAuth, issue #511)
 router.get("/:id/live", optionalAuth, streamLeagueLive);
@@ -207,5 +214,20 @@ router.get("/:leagueId/swiss/standings", primaryReads, getSwissStandings);
 router.get("/:leagueId/swiss/current-round", primaryReads, getSwissCurrentRound);
 router.post("/:leagueId/swiss/rounds/advance", requireAuth, advanceSwissRound);
 router.post("/:leagueId/swiss/rounds/:round/resolve", requireAuth, resolveSwissRound);
+
+// Head-to-head hybrid cup: group stage followed by a seeded knockout bracket (Issue #607)
+router.post(
+  "/:leagueId/cup/hybrid",
+  requireAuth,
+  requirePermission(Permission.LEAGUE_MANAGE_OWN),
+  createHybridCup
+);
+router.get("/:leagueId/cup/hybrid", primaryReads, optionalAuth, getHybridCup);
+router.post(
+  "/:leagueId/cup/hybrid/group-stage/resolve",
+  requireAuth,
+  requirePermission(Permission.LEAGUE_MANAGE_OWN),
+  resolveHybridCupGroupStage
+);
 
 export default router;

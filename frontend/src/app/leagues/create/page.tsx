@@ -28,6 +28,8 @@ export default function CreateLeaguePage() {
   const [startGameweekId, setStartGameweekId] = useState<number>(1);
   const [endGameweekId, setEndGameweekId] = useState<number>(5);
   const [isPrivate, setIsPrivate] = useState(false);
+  const [squadBudget, setSquadBudget] = useState("");
+  const [maxPlayersPerClub, setMaxPlayersPerClub] = useState("");
 
   const [isLoadingGw, setIsLoadingGw] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -82,6 +84,28 @@ export default function CreateLeaguePage() {
       return;
     }
 
+    const parsedSquadBudget = squadBudget.trim() === "" ? undefined : Number(squadBudget);
+    if (
+      isPrivate &&
+      parsedSquadBudget !== undefined &&
+      (!Number.isFinite(parsedSquadBudget) || parsedSquadBudget < 1 || parsedSquadBudget > 500)
+    ) {
+      setErrorMessage("Private league squad budget must be between £1.0m and £500.0m.");
+      return;
+    }
+    const parsedMaxPlayersPerClub =
+      maxPlayersPerClub.trim() === "" ? undefined : Number(maxPlayersPerClub);
+    if (
+      isPrivate &&
+      parsedMaxPlayersPerClub !== undefined &&
+      (!Number.isInteger(parsedMaxPlayersPerClub) ||
+        parsedMaxPlayersPerClub < 1 ||
+        parsedMaxPlayersPerClub > 15)
+    ) {
+      setErrorMessage("Private league max players per club must be a whole number from 1 to 15.");
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -94,6 +118,12 @@ export default function CreateLeaguePage() {
         endGameweekId: Number(endGameweekId),
         scoringType: ScoringType.CLASSIC,
         isPrivate,
+        ...(isPrivate && parsedSquadBudget !== undefined
+          ? { squadBudget: parsedSquadBudget }
+          : {}),
+        ...(isPrivate && parsedMaxPlayersPerClub !== undefined
+          ? { maxPlayersPerClub: parsedMaxPlayersPerClub }
+          : {}),
       });
 
       if (res?.data?.id) {
@@ -288,6 +318,44 @@ export default function CreateLeaguePage() {
               </span>
             </span>
           </label>
+
+          {isPrivate && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                  Custom Squad Budget (£m)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  step={0.1}
+                  value={squadBudget}
+                  onChange={(e) => setSquadBudget(e.target.value)}
+                  placeholder="Default 100.0"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-slate-800 font-mono text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                  Max Players Per Club
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  step={1}
+                  value={maxPlayersPerClub}
+                  onChange={(e) => setMaxPlayersPerClub(e.target.value)}
+                  placeholder="Default 3"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-slate-800 font-mono text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c]"
+                />
+              </div>
+              <p className="sm:col-span-2 text-[10px] text-slate-500 leading-relaxed">
+                Leave either field blank to use the standard squad rules. Overrides apply when managers join or edit their squad for this league.
+              </p>
+            </div>
+          )}
 
           <div className="pt-3">
             <Button

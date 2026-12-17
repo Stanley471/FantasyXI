@@ -14,6 +14,9 @@ import {
   CreateLeagueTierGroupInput,
   CreateLeagueTierInput,
   LeagueStandingsEntry,
+  LeagueFormTableEntry,
+  LeagueFormTableResponse,
+  LeagueFormTableWindow,
   H2HStandingsEntry,
   LeagueSearchFilters,
   LeagueSortField,
@@ -40,6 +43,11 @@ import {
   serializeLeagueChipConfig,
 } from "../../models/leagueChipConfig.js";
 import { sanitizePlainText } from "../../lib/sanitizeText.js";
+import {
+  findLeagueSquadOverrideViolation,
+  hasLeagueSquadOverrides,
+  validatePrivateLeagueOverrideSettings,
+} from "./leagueOverrideRules.js";
 
 function scoringConfigToJson(config: LeagueScoringConfig): Prisma.InputJsonObject {
   const positionWeights = (
@@ -555,6 +563,17 @@ export class LeagueService {
       throw new LeagueValidationError("waiverBudget must be a non-negative integer");
     }
 
+    const hasOverrides = hasLeagueSquadOverrides(input);
+    if (hasOverrides && !input.isPrivate) {
+      throw new LeagueValidationError(
+        "Squad budget and max players per club overrides are only supported for private leagues"
+      );
+    }
+    const overrideErrors = validatePrivateLeagueOverrideSettings(input);
+    if (overrideErrors.length > 0) {
+      throw new LeagueValidationError(overrideErrors.join("; "));
+    }
+
     const hasBuyInRange = input.minBuyIn !== undefined || input.maxBuyIn !== undefined;
     if (hasBuyInRange) {
       const { minBuyIn, maxBuyIn } = input;
@@ -600,7 +619,7 @@ export class LeagueService {
     }
 
     // Verify creator exists
-    const user = await prisma.user.findUnique({
+    const user = await this.db.user.findUnique({
       where: { id: userId },
     });
     if (!user) {
@@ -608,19 +627,31 @@ export class LeagueService {
     }
 
     // Verify creator's squad exists and belongs to them
-    const squad = await prisma.squad.findFirst({
+    const squad = await this.db.squad.findFirst({
       where: { id: input.squadId, userId },
+      include: { players: { include: { player: { include: { team: true } } } } },
     });
     if (!squad) {
       throw new LeagueValidationError(
         "Creator must specify a valid fantasy squad they own to create a league"
       );
     }
+    if (hasOverrides) {
+      const violation = findLeagueSquadOverrideViolation(
+        input,
+        (squad.players ?? []).map((selection: any) => ({
+          teamId: selection.player?.teamId ?? 0,
+          teamName: selection.player?.team?.name ?? null,
+          price: selection.player?.price ?? selection.purchasePrice,
+        }))
+      );
+      if (violation) throw new LeagueValidationError(violation);
+    }
 
     // Verify start and end gameweeks exist
     const [startGw, endGw] = await Promise.all([
-      prisma.gameweek.findUnique({ where: { id: input.startGameweekId } }),
-      prisma.gameweek.findUnique({ where: { id: input.endGameweekId } }),
+      this.db.gameweek.findUnique({ where: { id: input.startGameweekId } }),
+      this.db.gameweek.findUnique({ where: { id: input.endGameweekId } }),
     ]);
 
     if (!startGw || !endGw) {
@@ -642,18 +673,18 @@ export class LeagueService {
 
     // Generate unique invite code
     let inviteCode = LeagueService.generateInviteCode();
-    let codeExists = await prisma.league.findUnique({ where: { inviteCode } });
+    let codeExists = await this.db.league.findUnique({ where: { inviteCode } });
     let attempts = 0;
     while (codeExists && attempts < 5) {
       inviteCode = LeagueService.generateInviteCode();
-      codeExists = await prisma.league.findUnique({ where: { inviteCode } });
+      codeExists = await this.db.league.findUnique({ where: { inviteCode } });
       attempts++;
     }
 
     // Calculate initial estimated prize pool based on entry fee and creator joining
     const prizeCalc = PrizeService.calculatePrizeDistribution(1, input.entryFee);
 
-    return prisma.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx: any) => {
       const league = await tx.league.create({
         data: {
           name: input.name.trim(),
@@ -677,6 +708,10 @@ export class LeagueService {
           payoutPreset,
           payoutSplitsBps: payoutPreset === "custom" ? input.customPrizeSplitsBps : [],
           isPrivate: input.isPrivate ?? false,
+          ...(input.squadBudget !== undefined ? { squadBudget: input.squadBudget } : {}),
+          ...(input.maxPlayersPerClub !== undefined
+            ? { maxPlayersPerClub: input.maxPlayersPerClub }
+            : {}),
           ...(hasBuyInRange && { minBuyIn: input.minBuyIn, maxBuyIn: input.maxBuyIn }),
           startGameweekId: startGw.id,
           endGameweekId: endGw.id,
@@ -846,11 +881,23 @@ export class LeagueService {
     // 5. Squad validation
     const squad = await this.db.squad.findFirst({
       where: { id: squadId, userId },
+      include: { players: { include: { player: { include: { team: true } } } } },
     });
     if (!squad) {
       throw new LeagueValidationError(
         "Invalid squad specified: Squad does not exist or does not belong to you"
       );
+    }
+    if (hasLeagueSquadOverrides(league)) {
+      const violation = findLeagueSquadOverrideViolation(
+        league,
+        (squad.players ?? []).map((selection: any) => ({
+          teamId: selection.player?.teamId ?? 0,
+          teamName: selection.player?.team?.name ?? null,
+          price: selection.player?.price ?? selection.purchasePrice,
+        }))
+      );
+      if (violation) throw new LeagueValidationError(violation);
     }
 
     const newMemberCount = league.currentMembers + 1;
@@ -1481,6 +1528,248 @@ export class LeagueService {
       standings,
       completedGameweeks,
       prizeDistribution,
+    };
+  }
+
+  /**
+   * Builds a rolling mini-league form table for the most recent 3, 5 or 10
+   * completed gameweeks. When fewer gameweeks have finished, the available
+   * completed weeks are used instead of inventing scoreless weeks.
+   *
+   * Form-table rank is based only on points scored inside the selected window.
+   * Rank delta compares that table with the rolling form table ending one
+   * gameweek earlier; a positive delta means the manager moved up.
+   */
+  public async getLeagueFormTable(
+    leagueId: string,
+    window: LeagueFormTableWindow = 5,
+    viewerOrId?: string | PrivacyViewer
+  ): Promise<LeagueFormTableResponse> {
+    const numericWindow = Number(window);
+    if (!Number.isInteger(numericWindow) || ![3, 5, 10].includes(numericWindow)) {
+      throw new LeagueValidationError("window must be 3, 5, or 10 gameweeks");
+    }
+    const selectedWindow = numericWindow as LeagueFormTableWindow;
+    const viewer = normalizeViewer(viewerOrId);
+
+    const league = await this.db.league.findUnique({
+      where: { id: leagueId },
+      include: {
+        startGameweek: true,
+        endGameweek: true,
+        members: {
+          include: {
+            user: { select: { id: true, username: true, isAnonymous: true } },
+            squad: { select: { id: true, name: true } },
+          },
+        },
+      },
+    });
+
+    if (!league) {
+      throw new LeagueNotFoundError(leagueId);
+    }
+
+    const completedGameweeks: Array<{ id: number; name: string }> = await this.db.gameweek.findMany({
+      where: {
+        id: { gte: league.startGameweekId, lte: league.endGameweekId },
+        isFinished: true,
+      },
+      select: { id: true, name: true },
+      orderBy: { id: "asc" },
+    });
+
+    const leagueSummary = {
+      id: league.id,
+      name: league.name,
+      status: league.status,
+      startGameweek: { id: league.startGameweek.id, name: league.startGameweek.name },
+      endGameweek: { id: league.endGameweek.id, name: league.endGameweek.name },
+    };
+
+    if (completedGameweeks.length === 0 || league.members.length === 0) {
+      return {
+        league: leagueSummary,
+        window: selectedWindow,
+        gameweeks: completedGameweeks.slice(-selectedWindow),
+        entries: [],
+      };
+    }
+
+    const selectedGameweeks = completedGameweeks.slice(-selectedWindow);
+    const firstSelectedIndex = completedGameweeks.length - selectedGameweeks.length;
+    // Include enough prior weeks to calculate the previous rolling form table
+    // and each point of the rank-history sparkline.
+    const scoreStartIndex = Math.max(0, firstSelectedIndex - selectedWindow);
+    const scoreGameweeks = completedGameweeks.slice(scoreStartIndex);
+    const selectedGameweekIds = new Set(selectedGameweeks.map((gameweek) => gameweek.id));
+
+    const members: Array<{
+      userId: string;
+      squadId: string;
+      username: string;
+      isAnonymous?: boolean | null;
+      squadName: string;
+      membershipStatus: MembershipStatus;
+      joinedAt: Date;
+    }> = league.members.map((member: {
+      userId: string;
+      squadId: string;
+      user: { username: string; isAnonymous?: boolean | null };
+      squad: { name: string };
+      status: MembershipStatus;
+      joinedAt: Date;
+    }) => ({
+      userId: member.userId,
+      squadId: member.squadId,
+      username: displayUsername(
+        { id: member.userId, username: member.user.username, isAnonymous: member.user.isAnonymous },
+        viewer
+      ),
+      isAnonymous: member.user.isAnonymous,
+      squadName: member.squad.name,
+      membershipStatus: member.status,
+      joinedAt: member.joinedAt,
+    }));
+
+    const squadIds = members.map((member) => member.squadId);
+    const tieBreakStats = await this.computeTieBreakStats(
+      squadIds,
+      league.startGameweekId,
+      league.endGameweekId
+    );
+
+    const scoringConfig = league.scoringConfig
+      ? parseLeagueScoringConfig(league.scoringConfig)
+      : null;
+    const firstScoreGameweekId = scoreGameweeks[0].id;
+    const lastScoreGameweekId = scoreGameweeks[scoreGameweeks.length - 1].id;
+    const scoreWhere = {
+      squadId: { in: squadIds },
+      gameweekId: { gte: firstScoreGameweekId, lte: lastScoreGameweekId },
+    };
+    const scoreRows: Array<{ squadId: string; gameweekId: number; points: number }> = scoringConfig
+      ? await this.db.leagueGameweekScore.findMany({
+          where: { leagueId, ...scoreWhere },
+        })
+      : await this.db.squadGameweekScore.findMany({
+          where: scoreWhere,
+        });
+
+    const scoreGameweekIds = new Set(scoreGameweeks.map((gameweek) => gameweek.id));
+    const pointsBySquad = new Map<string, Map<number, number>>();
+    for (const row of scoreRows) {
+      if (!scoreGameweekIds.has(row.gameweekId)) continue;
+      const points = Number(row.points);
+      if (!Number.isFinite(points)) continue;
+      const byGameweek = pointsBySquad.get(row.squadId) ?? new Map<number, number>();
+      byGameweek.set(row.gameweekId, points);
+      pointsBySquad.set(row.squadId, byGameweek);
+    }
+
+    const pointsFor = (squadId: string, gameweekId: number): number =>
+      pointsBySquad.get(squadId)?.get(gameweekId) ?? 0;
+
+    const rankMembers = (
+      gameweeks: Array<{ id: number }>
+    ): Array<{ userId: string; squadId: string; points: number; joinedAt: Date }> => {
+      const rows = members.map((member) => ({
+        userId: member.userId,
+        squadId: member.squadId,
+        points: gameweeks.reduce(
+          (sum, gameweek) => sum + pointsFor(member.squadId, gameweek.id),
+          0
+        ),
+        joinedAt: member.joinedAt,
+      }));
+      rows.sort(
+        (a, b) =>
+          b.points - a.points ||
+          LeagueService.compareByOfficialTieBreak(a.squadId, b.squadId, tieBreakStats) ||
+          a.joinedAt.getTime() - b.joinedAt.getTime() ||
+          a.squadId.localeCompare(b.squadId)
+      );
+      return rows;
+    };
+
+    const rankMap = (gameweeks: Array<{ id: number }>): Map<string, number> =>
+      new Map(rankMembers(gameweeks).map((row, index) => [row.userId, index + 1]));
+
+    const currentRows = rankMembers(selectedGameweeks);
+    const currentRanks = new Map(currentRows.map((row, index) => [row.userId, index + 1]));
+    const previousEndIndex = firstSelectedIndex - 1;
+    const previousGameweeks = previousEndIndex >= 0
+      ? completedGameweeks.slice(
+          Math.max(0, previousEndIndex - selectedWindow + 1),
+          previousEndIndex + 1
+        )
+      : [];
+    const previousRanks = previousGameweeks.length > 0 ? rankMap(previousGameweeks) : new Map<string, number>();
+
+    const rankHistoryByUser = new Map<string, number[]>(
+      members.map((member) => [member.userId, []])
+    );
+    selectedGameweeks.forEach((_gameweek, index) => {
+      const compactIndex = firstSelectedIndex + index;
+      const rollingRanks = index === selectedGameweeks.length - 1
+        ? currentRanks
+        : rankMap(
+            completedGameweeks.slice(
+              Math.max(0, compactIndex - selectedWindow + 1),
+              compactIndex + 1
+            )
+          );
+      for (const member of members) {
+        rankHistoryByUser.get(member.userId)?.push(rollingRanks.get(member.userId) ?? 1);
+      }
+    });
+
+    const currentTieBreaks = LeagueService.labelTieBreakGroups(
+      currentRows.map((row) => ({ squadId: row.squadId, totalPoints: row.points })),
+      tieBreakStats
+    );
+    const memberByUserId = new Map(members.map((member) => [member.userId, member]));
+
+    const entries: LeagueFormTableEntry[] = currentRows.map((row, index) => {
+      const member = memberByUserId.get(row.userId)!;
+      const gameweekScores = selectedGameweeks.map((gameweek) => ({
+        gameweekId: gameweek.id,
+        gameweekName: gameweek.name,
+        points: pointsFor(member.squadId, gameweek.id),
+      }));
+      const pointsHistory = gameweekScores
+        .filter((score) => selectedGameweekIds.has(score.gameweekId))
+        .map((score) => score.points);
+      const previousRank = previousRanks.get(member.userId) ?? null;
+      const rank = currentRanks.get(member.userId) ?? index + 1;
+
+      return {
+        rank,
+        previousRank,
+        rankDelta: previousRank === null ? 0 : previousRank - rank,
+        userId: member.userId,
+        username: member.username,
+        squadId: member.squadId,
+        squadName: member.squadName,
+        membershipStatus: member.membershipStatus,
+        formPoints: row.points,
+        averagePoints: selectedGameweeks.length > 0
+          ? Math.round((row.points / selectedGameweeks.length) * 100) / 100
+          : 0,
+        bestGameweekPoints: pointsHistory.length > 0 ? Math.max(...pointsHistory) : 0,
+        gameweekScores,
+        pointsHistory,
+        rankHistory: rankHistoryByUser.get(member.userId) ?? [],
+        joinedAt: member.joinedAt,
+        tieBreak: currentTieBreaks.get(member.squadId) ?? null,
+      };
+    });
+
+    return {
+      league: leagueSummary,
+      window: selectedWindow,
+      gameweeks: selectedGameweeks,
+      entries,
     };
   }
 

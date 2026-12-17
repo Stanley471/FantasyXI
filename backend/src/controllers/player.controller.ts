@@ -7,6 +7,11 @@ import {
 } from "../services/analytics/playerAnalyticsEngine.js";
 import { ownershipStatsService } from "../services/analytics/ownershipStatsService.js";
 import { marketTrendService } from "../services/fpl/marketTrendService.js";
+import {
+  xpProjectionService,
+  type CanonicalPosition,
+  type PlayerXPProjection,
+} from "../services/fpl/xpProjectionEngine.js";
 
 export async function getMarketTrends(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -381,6 +386,133 @@ export async function getPlayerAnalytics(
       res.status(404).json({ success: false, message: error.message });
       return;
     }
+    next(error);
+  }
+}
+
+function parseProjectionHorizon(value: unknown): number | null {
+  if (value === undefined) return 5;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) return null;
+  return parsed;
+}
+
+function parseProjectionPosition(value: unknown): CanonicalPosition | null | "invalid" {
+  if (value === undefined || value === null || value === "") return null;
+  const normalized = String(value).toUpperCase();
+  if (["GKP", "DEF", "MID", "FWD"].includes(normalized)) {
+    return normalized as CanonicalPosition;
+  }
+  return "invalid";
+}
+
+/**
+ * GET /api/v1/players/:id/xp-projection?horizon=5
+ * ICT-driven expected points projection for one player across upcoming gameweeks.
+ */
+export async function getPlayerXPProjection(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const playerId = Number(req.params.id);
+    if (!Number.isInteger(playerId) || playerId < 1) {
+      res.status(400).json({ success: false, message: "Invalid player ID" });
+      return;
+    }
+
+    const horizon = parseProjectionHorizon(req.query.horizon);
+    if (horizon === null) {
+      res.status(400).json({ success: false, message: "horizon must be between 1 and 10" });
+      return;
+    }
+
+    const projection = await xpProjectionService.projectPlayer(playerId, horizon);
+    if (!projection) {
+      res.status(404).json({
+        success: false,
+        message: `Player with ID ${playerId} not found`,
+      });
+      return;
+    }
+
+    res.status(200).json({ success: true, data: projection });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/v1/players/xp-projections?gameweekId=1&position=MID&limit=100&minExpectedMinutes=0
+ * Ranked expected points projections for every available player in one gameweek.
+ */
+export async function getGameweekXPProjections(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    let gameweekId: number;
+    if (req.query.gameweekId === undefined) {
+      const nextGameweek = await prisma.gameweek.findFirst({
+        where: { isFinished: false },
+        orderBy: { id: "asc" },
+        select: { id: true },
+      });
+      if (!nextGameweek) {
+        res.status(200).json({
+          success: true,
+          data: [] as PlayerXPProjection[],
+          meta: { gameweekId: null, count: 0 },
+        });
+        return;
+      }
+      gameweekId = nextGameweek.id;
+    } else {
+      gameweekId = Number(req.query.gameweekId);
+      if (!Number.isInteger(gameweekId) || gameweekId < 1) {
+        res.status(400).json({ success: false, message: "gameweekId must be a positive integer" });
+        return;
+      }
+    }
+
+    const position = parseProjectionPosition(req.query.position);
+    if (position === "invalid") {
+      res.status(400).json({
+        success: false,
+        message: "position must be one of GKP, DEF, MID or FWD",
+      });
+      return;
+    }
+
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+      res.status(400).json({ success: false, message: "limit must be between 1 and 500" });
+      return;
+    }
+
+    const minExpectedMinutes =
+      req.query.minExpectedMinutes === undefined ? 0 : Number(req.query.minExpectedMinutes);
+    if (!Number.isFinite(minExpectedMinutes) || minExpectedMinutes < 0 || minExpectedMinutes > 90) {
+      res.status(400).json({
+        success: false,
+        message: "minExpectedMinutes must be between 0 and 90",
+      });
+      return;
+    }
+
+    const projections = await xpProjectionService.projectGameweek(gameweekId, {
+      ...(position ? { position } : {}),
+      limit,
+      minExpectedMinutes,
+    });
+    res.status(200).json({
+      success: true,
+      data: projections,
+      meta: { gameweekId, count: projections.length },
+    });
+  } catch (error) {
     next(error);
   }
 }
