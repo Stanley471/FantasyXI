@@ -106,6 +106,42 @@ export interface InvocationResult {
   gasConsumed?: string;
 }
 
+export interface UpgradeGovernanceState {
+  wasm_hash: string;
+  proposer: string;
+  proposed_ledger: number;
+  unlock_ledger: number;
+  approvals: string[];
+  cancelled: boolean;
+  executed: boolean;
+  executed_ledger: number;
+}
+
+export interface UpgradeExecutionState {
+  wasm_hash: string;
+  proposer: string;
+  approvals: string[];
+  executed_ledger: number;
+}
+
+export interface TreasuryConfigState {
+  epoch_duration_ledgers: number;
+  max_withdrawal_bps: number;
+}
+
+export interface TreasuryWithdrawalState {
+  id: bigint;
+  proposer: string;
+  destination: string;
+  asset: string;
+  amount: bigint;
+  created_ledger: number;
+  unlock_ledger: number;
+  approvals: string[];
+  cancelled: boolean;
+  executed: boolean;
+}
+
 export type DepositSimulationResult =
   | {
       success: true;
@@ -438,8 +474,31 @@ export class SorobanContractClient {
     return nativeToScVal(BigInt(value), { type: "u64" });
   }
 
+  private static u32(value: number): xdr.ScVal {
+    return nativeToScVal(value, { type: "u32" });
+  }
+
   private static i128(value: bigint | string): xdr.ScVal {
     return nativeToScVal(BigInt(value), { type: "i128" });
+  }
+
+  private static bytesToHex(value: unknown): string {
+    if (value instanceof Uint8Array) {
+      return Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+    return typeof value === "string" ? value : "";
+  }
+
+  private static toBigInt(value: unknown, fallback = 0n): bigint {
+    if (typeof value === "bigint") return value;
+    if (typeof value === "number" || typeof value === "string") {
+      try {
+        return BigInt(value);
+      } catch {
+        return fallback;
+      }
+    }
+    return fallback;
   }
 
   private static address(value: string): xdr.ScVal {
@@ -731,6 +790,308 @@ export class SorobanContractClient {
       approvals,
       nativeToScVal(Buffer.from(wasmHashHex, "hex"), { type: "bytes" }),
     ]);
+  }
+
+  /** Records an approving signer for a pending timelocked upgrade. */
+  public async approveUpgrade(
+    approverSecret: string,
+    wasmHashHex: string
+  ): Promise<InvocationResult> {
+    if (!/^[0-9a-f]{64}$/i.test(wasmHashHex)) {
+      return this.failure("WASM hash must be a 32-byte hexadecimal hash");
+    }
+    return this.invoke(approverSecret, this.escrowContractId, "approve_upgrade", [
+      SorobanContractClient.address(Keypair.fromSecret(approverSecret).publicKey()),
+      nativeToScVal(Buffer.from(wasmHashHex, "hex"), { type: "bytes" }),
+    ]);
+  }
+
+  /** Cancels a pending timelocked upgrade before it can execute. */
+  public async cancelUpgrade(
+    signerSecret: string,
+    wasmHashHex: string
+  ): Promise<InvocationResult> {
+    if (!/^[0-9a-f]{64}$/i.test(wasmHashHex)) {
+      return this.failure("WASM hash must be a 32-byte hexadecimal hash");
+    }
+    return this.invoke(signerSecret, this.escrowContractId, "cancel_upgrade", [
+      SorobanContractClient.address(Keypair.fromSecret(signerSecret).publicKey()),
+      nativeToScVal(Buffer.from(wasmHashHex, "hex"), { type: "bytes" }),
+    ]);
+  }
+
+  /** Reads the explicit lifecycle state of the active or most recent upgrade. */
+  public async getUpgradeGovernance(): Promise<UpgradeGovernanceState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_upgrade_governance", []);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      wasm_hash: SorobanContractClient.bytesToHex(raw.wasm_hash),
+      proposer: String(raw.proposer ?? ""),
+      proposed_ledger: Number(raw.proposed_ledger ?? 0),
+      unlock_ledger: Number(raw.unlock_ledger ?? 0),
+      approvals: Array.isArray(raw.approvals) ? raw.approvals.map(String) : [],
+      cancelled: Boolean(raw.cancelled),
+      executed: Boolean(raw.executed),
+      executed_ledger: Number(raw.executed_ledger ?? 0),
+    };
+  }
+
+  /** Reads the immutable timelock applied to contract upgrades. */
+  public async getUpgradeTimelockLedgers(): Promise<number> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_upgrade_timelock_ledgers",
+      []
+    );
+    if (!result.success) {
+      throw new Error(`get_upgrade_timelock_ledgers read failed: ${result.error}`);
+    }
+    return Number((result.returnValue as number | bigint | undefined) ?? 0);
+  }
+
+  /** Reads the number of upgrades executed by the contract. */
+  public async getUpgradeExecutionCount(): Promise<number> {
+    const result = await this.simulateView(
+      this.escrowContractId,
+      "get_upgrade_execution_count",
+      []
+    );
+    if (!result.success) {
+      throw new Error(`get_upgrade_execution_count read failed: ${result.error}`);
+    }
+    return Number((result.returnValue as number | bigint | undefined) ?? 0);
+  }
+
+  /** Reads a 1-indexed upgrade execution history record. */
+  public async getUpgradeExecution(index: number): Promise<UpgradeExecutionState | null> {
+    if (!Number.isInteger(index) || index < 1) return null;
+    const result = await this.simulateView(this.escrowContractId, "get_upgrade_execution", [
+      SorobanContractClient.u32(index),
+    ]);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      wasm_hash: SorobanContractClient.bytesToHex(raw.wasm_hash),
+      proposer: String(raw.proposer ?? ""),
+      approvals: Array.isArray(raw.approvals) ? raw.approvals.map(String) : [],
+      executed_ledger: Number(raw.executed_ledger ?? 0),
+    };
+  }
+
+  /** Configures treasury epoch length and per-epoch withdrawal cap in basis points. */
+  public async setTreasuryConfig(
+    approverSecrets: string[],
+    epochDurationLedgers: number,
+    maxWithdrawalBps: number,
+    requiredThreshold: number
+  ): Promise<InvocationResult> {
+    if (!Number.isInteger(epochDurationLedgers) || epochDurationLedgers <= 0) {
+      return this.failure("Treasury epoch duration must be a positive integer");
+    }
+    if (!Number.isInteger(maxWithdrawalBps) || maxWithdrawalBps < 0 || maxWithdrawalBps > 10_000) {
+      return this.failure("Treasury withdrawal cap must be between 0 and 10000 basis points");
+    }
+    if (requiredThreshold < 1) {
+      return this.failure("Treasury multisig threshold must be at least 1");
+    }
+    const distinctApprovers = new Set(approverSecrets).size;
+    if (distinctApprovers < requiredThreshold) {
+      return this.failure(
+        `Insufficient signatures for treasury config: ${distinctApprovers} of ${requiredThreshold} required signer(s) provided`
+      );
+    }
+    return this.invokeWithMultisig(approverSecrets, "set_treasury_config", (approvals) => [
+      approvals,
+      SorobanContractClient.u32(epochDurationLedgers),
+      SorobanContractClient.u32(maxWithdrawalBps),
+    ]);
+  }
+
+  /** Sets an absolute per-epoch withdrawal cap for a treasury asset. */
+  public async setTreasuryEpochLimit(
+    approverSecrets: string[],
+    asset: string,
+    limitStroops: bigint,
+    requiredThreshold: number
+  ): Promise<InvocationResult> {
+    if (limitStroops <= 0n) {
+      return this.failure("Treasury epoch limit must be greater than zero");
+    }
+    if (requiredThreshold < 1) {
+      return this.failure("Treasury multisig threshold must be at least 1");
+    }
+    const distinctApprovers = new Set(approverSecrets).size;
+    if (distinctApprovers < requiredThreshold) {
+      return this.failure(
+        `Insufficient signatures for treasury limit: ${distinctApprovers} of ${requiredThreshold} required signer(s) provided`
+      );
+    }
+    return this.invokeWithMultisig(approverSecrets, "set_treasury_epoch_limit", (approvals) => [
+      approvals,
+      SorobanContractClient.address(asset),
+      SorobanContractClient.i128(limitStroops),
+    ]);
+  }
+
+  /** Removes a previously configured absolute treasury epoch limit. */
+  public async clearTreasuryEpochLimit(
+    approverSecrets: string[],
+    asset: string,
+    requiredThreshold: number
+  ): Promise<InvocationResult> {
+    if (requiredThreshold < 1) {
+      return this.failure("Treasury multisig threshold must be at least 1");
+    }
+    const distinctApprovers = new Set(approverSecrets).size;
+    if (distinctApprovers < requiredThreshold) {
+      return this.failure(
+        `Insufficient signatures for treasury limit: ${distinctApprovers} of ${requiredThreshold} required signer(s) provided`
+      );
+    }
+    return this.invokeWithMultisig(approverSecrets, "clear_treasury_epoch_limit", (approvals) => [
+      approvals,
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Proposes a timelocked withdrawal from the tracked platform fee reserve. */
+  public async proposeTreasuryWithdrawal(
+    proposerSecret: string,
+    proposalId: number | bigint,
+    destination: string,
+    asset: string,
+    amountStroops: bigint
+  ): Promise<InvocationResult> {
+    if (amountStroops <= 0n) {
+      return this.failure("Treasury withdrawal amount must be greater than zero");
+    }
+    return this.invoke(proposerSecret, this.escrowContractId, "propose_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(proposerSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+      SorobanContractClient.address(destination),
+      SorobanContractClient.address(asset),
+      SorobanContractClient.i128(amountStroops),
+    ]);
+  }
+
+  /** Approves a pending treasury withdrawal as a configured signer. */
+  public async approveTreasuryWithdrawal(
+    approverSecret: string,
+    proposalId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(approverSecret, this.escrowContractId, "approve_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(approverSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+    ]);
+  }
+
+  /** Cancels a pending treasury withdrawal and releases its encumbrance. */
+  public async cancelTreasuryWithdrawal(
+    signerSecret: string,
+    proposalId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(signerSecret, this.escrowContractId, "cancel_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(signerSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+    ]);
+  }
+
+  /** Executes a multisig approved treasury withdrawal after its timelock. */
+  public async executeTreasuryWithdrawal(
+    signerSecret: string,
+    proposalId: number | bigint
+  ): Promise<InvocationResult> {
+    return this.invoke(signerSecret, this.escrowContractId, "execute_treasury_withdrawal", [
+      SorobanContractClient.address(Keypair.fromSecret(signerSecret).publicKey()),
+      SorobanContractClient.u64(proposalId),
+    ]);
+  }
+
+  /** Reads the tracked platform fee reserve for an asset. */
+  public async getTreasuryReserve(asset: string): Promise<bigint> {
+    return this.simulateI128OrThrow(this.escrowContractId, "get_treasury_reserve", [
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Reads the amount encumbered by pending treasury withdrawal proposals. */
+  public async getTreasuryEncumbered(asset: string): Promise<bigint> {
+    return this.simulateI128OrThrow(this.escrowContractId, "get_treasury_encumbered", [
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Reads the amount already withdrawn during the current treasury epoch. */
+  public async getTreasuryEpochSpent(asset: string): Promise<bigint> {
+    return this.simulateI128OrThrow(this.escrowContractId, "get_treasury_epoch_spent", [
+      SorobanContractClient.address(asset),
+    ]);
+  }
+
+  /** Reads the current treasury epoch derived from the configured epoch length. */
+  public async getTreasuryEpoch(): Promise<bigint> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_epoch", []);
+    if (!result.success) {
+      throw new Error(`get_treasury_epoch read failed: ${result.error}`);
+    }
+    return SorobanContractClient.toBigInt(result.returnValue);
+  }
+
+  /** Reads the optional absolute per-epoch withdrawal cap for an asset. */
+  public async getTreasuryEpochLimit(asset: string): Promise<bigint | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_epoch_limit", [
+      SorobanContractClient.address(asset),
+    ]);
+    if (!result.success) {
+      throw new Error(`get_treasury_epoch_limit read failed: ${result.error}`);
+    }
+    if (result.returnValue === undefined || result.returnValue === null) {
+      return null;
+    }
+    return SorobanContractClient.toBigInt(result.returnValue);
+  }
+
+  /** Reads the effective treasury configuration. */
+  public async getTreasuryConfig(): Promise<TreasuryConfigState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_config", []);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      epoch_duration_ledgers: Number(raw.epoch_duration_ledgers ?? 0),
+      max_withdrawal_bps: Number(raw.max_withdrawal_bps ?? 0),
+    };
+  }
+
+  /** Reads a treasury withdrawal proposal by id. */
+  public async getTreasuryWithdrawal(
+    proposalId: number | bigint
+  ): Promise<TreasuryWithdrawalState | null> {
+    const result = await this.simulateView(this.escrowContractId, "get_treasury_withdrawal", [
+      SorobanContractClient.u64(proposalId),
+    ]);
+    if (!result.success || !result.returnValue || typeof result.returnValue !== "object") {
+      return null;
+    }
+    const raw = result.returnValue as Record<string, unknown>;
+    return {
+      id: SorobanContractClient.toBigInt(raw.id),
+      proposer: String(raw.proposer ?? ""),
+      destination: String(raw.destination ?? ""),
+      asset: String(raw.asset ?? ""),
+      amount: SorobanContractClient.toBigInt(raw.amount),
+      created_ledger: Number(raw.created_ledger ?? 0),
+      unlock_ledger: Number(raw.unlock_ledger ?? 0),
+      approvals: Array.isArray(raw.approvals) ? raw.approvals.map(String) : [],
+      cancelled: Boolean(raw.cancelled),
+      executed: Boolean(raw.executed),
+    };
   }
 
   /**
