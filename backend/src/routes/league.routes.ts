@@ -5,6 +5,9 @@ import {
   getSwissCurrentRound,
   advanceSwissRound,
   resolveSwissRound,
+  createHybridCup,
+  getHybridCup,
+  resolveHybridCupGroupStage,
 } from "../controllers/league.controller.js";
 import {
   createLeague,
@@ -186,5 +189,20 @@ router.get("/:leagueId/swiss/standings", primaryReads, getSwissStandings);
 router.get("/:leagueId/swiss/current-round", primaryReads, getSwissCurrentRound);
 router.post("/:leagueId/swiss/rounds/advance", requireAuth, advanceSwissRound);
 router.post("/:leagueId/swiss/rounds/:round/resolve", requireAuth, resolveSwissRound);
+
+// Head-to-head hybrid cup: group stage followed by a seeded knockout bracket (Issue #607)
+router.post(
+  "/:leagueId/cup/hybrid",
+  requireAuth,
+  requirePermission(Permission.LEAGUE_MANAGE_OWN),
+  createHybridCup
+);
+router.get("/:leagueId/cup/hybrid", primaryReads, optionalAuth, getHybridCup);
+router.post(
+  "/:leagueId/cup/hybrid/group-stage/resolve",
+  requireAuth,
+  requirePermission(Permission.LEAGUE_MANAGE_OWN),
+  resolveHybridCupGroupStage
+);
 
 export default router;

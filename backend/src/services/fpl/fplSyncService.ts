@@ -240,6 +240,10 @@ export class FplSyncService {
           goalsScored: p.goalsScored,
           assists: p.assists,
           cleanSheets: p.cleanSheets,
+          influence: p.influence,
+          creativity: p.creativity,
+          threat: p.threat,
+          ictIndex: p.ictIndex,
           form: p.form,
           status: p.status,
           news: p.news,
@@ -291,6 +295,10 @@ export class FplSyncService {
         goalsScored: p.goalsScored,
         assists: p.assists,
         cleanSheets: p.cleanSheets,
+        influence: p.influence,
+        creativity: p.creativity,
+        threat: p.threat,
+        ictIndex: p.ictIndex,
         form: p.form,
         status: p.status,
         news: p.news,
@@ -596,6 +604,10 @@ export class FplSyncService {
           bps: s.bps,
           bonus: s.bonus,
           totalPoints: s.totalPoints,
+          influence: s.influence ?? null,
+          creativity: s.creativity ?? null,
+          threat: s.threat ?? null,
+          ictIndex: s.ictIndex ?? null,
         }),
       ])
     );
@@ -640,6 +652,10 @@ export class FplSyncService {
           bps: stats.bps,
           bonus: stats.bonus,
           totalPoints: stats.totalPoints,
+          ...(stats.influence !== undefined ? { influence: stats.influence } : {}),
+          ...(stats.creativity !== undefined ? { creativity: stats.creativity } : {}),
+          ...(stats.threat !== undefined ? { threat: stats.threat } : {}),
+          ...(stats.ictIndex !== undefined ? { ictIndex: stats.ictIndex } : {}),
         };
 
         const incomingHash = generateHash(payload);

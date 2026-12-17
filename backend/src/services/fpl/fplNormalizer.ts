@@ -96,6 +96,10 @@ export interface NormalizedPlayer {
   goalsScored: number;
   assists: number;
   cleanSheets: number;
+  influence: number | null;
+  creativity: number | null;
+  threat: number | null;
+  ictIndex: number | null;
   form: number | null;
   status: string;
   news: string | null;
@@ -123,6 +127,10 @@ export function normalizePlayer(raw: {
   chance_of_playing_next_round?: number | null;
   selected_by_percent?: string;
   photo?: string;
+  influence?: string | number | null;
+  creativity?: string | number | null;
+  threat?: string | number | null;
+  ict_index?: string | number | null;
 }): NormalizedPlayer {
   const status = raw.status || "a";
   const isAvailable = status === "a";
@@ -143,6 +151,10 @@ export function normalizePlayer(raw: {
     goalsScored: raw.goals_scored ?? 0,
     assists: raw.assists ?? 0,
     cleanSheets: raw.clean_sheets ?? 0,
+    influence: normalizeOptionalNumber(raw.influence),
+    creativity: normalizeOptionalNumber(raw.creativity),
+    threat: normalizeOptionalNumber(raw.threat),
+    ictIndex: normalizeOptionalNumber(raw.ict_index),
     form: raw.form ? parseFloat(raw.form) : null,
     status,
     news: raw.news?.trim() || null,
@@ -153,6 +165,12 @@ export function normalizePlayer(raw: {
     photoUrl,
     isAvailable,
   };
+}
+
+function normalizeOptionalNumber(value: string | number | null | undefined): number | null {
+  if (value === undefined || value === null || value === "") return null;
+  const parsed = typeof value === "number" ? value : Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export interface NormalizedGameweek {
@@ -240,6 +258,10 @@ export interface NormalizedPlayerStats {
   bps: number;
   bonus: number;
   totalPoints: number;
+  influence?: number | null;
+  creativity?: number | null;
+  threat?: number | null;
+  ictIndex?: number | null;
 }
 
 export function normalizePlayerStats(raw: {
@@ -259,6 +281,10 @@ export function normalizePlayerStats(raw: {
     bps?: number;
     bonus: number;
     total_points: number;
+    influence?: string | number | null;
+    creativity?: string | number | null;
+    threat?: string | number | null;
+    ict_index?: string | number | null;
   };
   explain?: Array<{
     fixture: number;
@@ -271,6 +297,10 @@ export function normalizePlayerStats(raw: {
 }): any {
   if (!raw.explain || raw.explain.length === 0) {
     const s = raw.stats;
+    const influence = normalizeOptionalNumber(s.influence);
+    const creativity = normalizeOptionalNumber(s.creativity);
+    const threat = normalizeOptionalNumber(s.threat);
+    const ictIndex = normalizeOptionalNumber(s.ict_index);
     return {
       playerFplId: raw.id,
       minutes: s.minutes ?? 0,
@@ -287,6 +317,10 @@ export function normalizePlayerStats(raw: {
       bps: s.bps ?? 0,
       bonus: s.bonus ?? 0,
       totalPoints: s.total_points ?? 0,
+      ...(influence !== null ? { influence } : {}),
+      ...(creativity !== null ? { creativity } : {}),
+      ...(threat !== null ? { threat } : {}),
+      ...(ictIndex !== null ? { ictIndex } : {}),
     };
   }
 
@@ -308,6 +342,10 @@ export function normalizePlayerStats(raw: {
     let bps = raw.stats.bps ?? 0;
     let bonus = 0;
     let totalPoints = 0;
+    let influence = normalizeOptionalNumber(raw.stats.influence);
+    let creativity = normalizeOptionalNumber(raw.stats.creativity);
+    let threat = normalizeOptionalNumber(raw.stats.threat);
+    let ictIndex = normalizeOptionalNumber(raw.stats.ict_index);
 
     for (const stat of exp.stats) {
       totalPoints += stat.points;
@@ -351,7 +389,23 @@ export function normalizePlayerStats(raw: {
         case "bps":
           bps = stat.value;
           break;
+        case "influence":
+          influence = stat.value;
+          break;
+        case "creativity":
+          creativity = stat.value;
+          break;
+        case "threat":
+          threat = stat.value;
+          break;
+        case "ict_index":
+          ictIndex = stat.value;
+          break;
       }
+    }
+
+    if (ictIndex === null && (influence !== null || creativity !== null || threat !== null)) {
+      ictIndex = ((influence ?? 0) + (creativity ?? 0) + (threat ?? 0)) / 10;
     }
 
     return {
@@ -371,6 +425,10 @@ export function normalizePlayerStats(raw: {
       bps,
       bonus,
       totalPoints,
+      ...(influence !== null ? { influence } : {}),
+      ...(creativity !== null ? { creativity } : {}),
+      ...(threat !== null ? { threat } : {}),
+      ...(ictIndex !== null ? { ictIndex } : {}),
     };
   });
 }

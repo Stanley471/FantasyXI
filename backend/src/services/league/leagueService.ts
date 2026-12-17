@@ -33,6 +33,11 @@ import {
 } from "../../models/leagueScoringConfig.js";
 import type { LeagueScoringConfig } from "../../models/leagueScoringConfig.js";
 import { sanitizePlainText } from "../../lib/sanitizeText.js";
+import {
+  findLeagueSquadOverrideViolation,
+  hasLeagueSquadOverrides,
+  validatePrivateLeagueOverrideSettings,
+} from "./leagueOverrideRules.js";
 
 function scoringConfigToJson(config: LeagueScoringConfig): Prisma.InputJsonObject {
   const positionWeights = (
@@ -523,6 +528,17 @@ export class LeagueService {
       throw new LeagueValidationError("isPrivate must be a boolean");
     }
 
+    const hasOverrides = hasLeagueSquadOverrides(input);
+    if (hasOverrides && !input.isPrivate) {
+      throw new LeagueValidationError(
+        "Squad budget and max players per club overrides are only supported for private leagues"
+      );
+    }
+    const overrideErrors = validatePrivateLeagueOverrideSettings(input);
+    if (overrideErrors.length > 0) {
+      throw new LeagueValidationError(overrideErrors.join("; "));
+    }
+
     const hasBuyInRange = input.minBuyIn !== undefined || input.maxBuyIn !== undefined;
     if (hasBuyInRange) {
       const { minBuyIn, maxBuyIn } = input;
@@ -568,7 +584,7 @@ export class LeagueService {
     }
 
     // Verify creator exists
-    const user = await prisma.user.findUnique({
+    const user = await this.db.user.findUnique({
       where: { id: userId },
     });
     if (!user) {
@@ -576,19 +592,31 @@ export class LeagueService {
     }
 
     // Verify creator's squad exists and belongs to them
-    const squad = await prisma.squad.findFirst({
+    const squad = await this.db.squad.findFirst({
       where: { id: input.squadId, userId },
+      include: { players: { include: { player: { include: { team: true } } } } },
     });
     if (!squad) {
       throw new LeagueValidationError(
         "Creator must specify a valid fantasy squad they own to create a league"
       );
     }
+    if (hasOverrides) {
+      const violation = findLeagueSquadOverrideViolation(
+        input,
+        (squad.players ?? []).map((selection: any) => ({
+          teamId: selection.player?.teamId ?? 0,
+          teamName: selection.player?.team?.name ?? null,
+          price: selection.player?.price ?? selection.purchasePrice,
+        }))
+      );
+      if (violation) throw new LeagueValidationError(violation);
+    }
 
     // Verify start and end gameweeks exist
     const [startGw, endGw] = await Promise.all([
-      prisma.gameweek.findUnique({ where: { id: input.startGameweekId } }),
-      prisma.gameweek.findUnique({ where: { id: input.endGameweekId } }),
+      this.db.gameweek.findUnique({ where: { id: input.startGameweekId } }),
+      this.db.gameweek.findUnique({ where: { id: input.endGameweekId } }),
     ]);
 
     if (!startGw || !endGw) {
@@ -610,18 +638,18 @@ export class LeagueService {
 
     // Generate unique invite code
     let inviteCode = LeagueService.generateInviteCode();
-    let codeExists = await prisma.league.findUnique({ where: { inviteCode } });
+    let codeExists = await this.db.league.findUnique({ where: { inviteCode } });
     let attempts = 0;
     while (codeExists && attempts < 5) {
       inviteCode = LeagueService.generateInviteCode();
-      codeExists = await prisma.league.findUnique({ where: { inviteCode } });
+      codeExists = await this.db.league.findUnique({ where: { inviteCode } });
       attempts++;
     }
 
     // Calculate initial estimated prize pool based on entry fee and creator joining
     const prizeCalc = PrizeService.calculatePrizeDistribution(1, input.entryFee);
 
-    return prisma.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx: any) => {
       const league = await tx.league.create({
         data: {
           name: input.name.trim(),
@@ -641,6 +669,10 @@ export class LeagueService {
           payoutPreset,
           payoutSplitsBps: payoutPreset === "custom" ? input.customPrizeSplitsBps : [],
           isPrivate: input.isPrivate ?? false,
+          ...(input.squadBudget !== undefined ? { squadBudget: input.squadBudget } : {}),
+          ...(input.maxPlayersPerClub !== undefined
+            ? { maxPlayersPerClub: input.maxPlayersPerClub }
+            : {}),
           ...(hasBuyInRange && { minBuyIn: input.minBuyIn, maxBuyIn: input.maxBuyIn }),
           startGameweekId: startGw.id,
           endGameweekId: endGw.id,
@@ -750,11 +782,23 @@ export class LeagueService {
     // 5. Squad validation
     const squad = await this.db.squad.findFirst({
       where: { id: squadId, userId },
+      include: { players: { include: { player: { include: { team: true } } } } },
     });
     if (!squad) {
       throw new LeagueValidationError(
         "Invalid squad specified: Squad does not exist or does not belong to you"
       );
+    }
+    if (hasLeagueSquadOverrides(league)) {
+      const violation = findLeagueSquadOverrideViolation(
+        league,
+        (squad.players ?? []).map((selection: any) => ({
+          teamId: selection.player?.teamId ?? 0,
+          teamName: selection.player?.team?.name ?? null,
+          price: selection.player?.price ?? selection.purchasePrice,
+        }))
+      );
+      if (violation) throw new LeagueValidationError(violation);
     }
 
     const newMemberCount = league.currentMembers + 1;

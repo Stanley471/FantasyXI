@@ -15,6 +15,10 @@ import { prisma } from "../../config/db.js";
 import { stellarConfig } from "../../config/stellar.js";
 import { StellarService, stellarService } from "./stellarService.js";
 import { PrizeService } from "../league/prizeService.js";
+import {
+  findLeagueSquadOverrideViolation,
+  hasLeagueSquadOverrides,
+} from "../league/leagueOverrideRules.js";
 import { createSettlementProof } from "./settlementProof.js";
 import { payoutAuditAnchorService } from "../audit/payoutAuditAnchorService.js";
 import { EmailService, emailService } from "../email/emailService.js";
@@ -284,6 +288,7 @@ export class FinancialService {
     // Verify squad belongs to user
     const squad = await this.db.squad.findUnique({
       where: { id: squadId },
+      include: { players: { include: { player: { include: { team: true } } } } },
     });
     if (!squad || squad.userId !== userId) {
       throw new FinancialValidationError(
@@ -308,6 +313,24 @@ export class FinancialService {
       throw new FinancialForbiddenError(
         "This league is private. Accept an invitation to join before paying the entry fee."
       );
+    }
+
+    const willAttachSquad =
+      !member ||
+      (isFree
+        ? member.status !== MembershipStatus.ACTIVE
+        : member.paymentStatus === PaymentStatus.PENDING ||
+          member.paymentStatus === PaymentStatus.PAYMENT_FAILED);
+    if (hasLeagueSquadOverrides(league) && willAttachSquad) {
+      const violation = findLeagueSquadOverrideViolation(
+        league,
+        (squad.players ?? []).map((selection: any) => ({
+          teamId: selection.player?.teamId ?? 0,
+          teamName: selection.player?.team?.name ?? null,
+          price: selection.player?.price ?? selection.purchasePrice,
+        }))
+      );
+      if (violation) throw new FinancialValidationError(violation);
     }
 
     if (isFree) {

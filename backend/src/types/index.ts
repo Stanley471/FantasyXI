@@ -273,6 +273,8 @@ export interface CreateLeagueInput {
   scoringConfig?: LeagueScoringConfig;
   scoringPreset?: ScoringPreset;
   isPrivate?: boolean; // default false: private leagues are invitation-only
+  squadBudget?: number; // private league only: custom squad budget in £m
+  maxPlayersPerClub?: number; // private league only: custom per-club player limit
   minBuyIn?: number; // private leagues only: deposits must prove a stake >= minBuyIn (USDC)
   maxBuyIn?: number; // private leagues only: deposits must prove a stake <= maxBuyIn (USDC)
   payoutPreset?: "standard" | "winner-takes-all" | "top-five" | "custom";

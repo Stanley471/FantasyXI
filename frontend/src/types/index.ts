@@ -225,6 +225,10 @@ export interface League {
   inviteCode: string | null;
   /** Private leagues are invitation-only and hidden from public search */
   isPrivate: boolean;
+  /** Optional private-league override for squad cost in £m */
+  squadBudget?: number | null;
+  /** Optional private-league override for maximum players from one club */
+  maxPlayersPerClub?: number | null;
   maxMembers: number;
   minMembers: number;
   currentMembers: number;

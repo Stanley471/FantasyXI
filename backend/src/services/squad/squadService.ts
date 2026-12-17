@@ -2,6 +2,7 @@ import { prisma } from "../../config/db.js";
 import {
   ChipType,
   CreateSquadInput,
+  MembershipStatus,
   UpdateSquadInput,
   SQUAD_RULES,
   Position,
@@ -17,6 +18,7 @@ import {
   assertGameweeksOpen,
   lockSquadForUpdate,
 } from "./deadlineGuard.js";
+import { findLeagueSquadOverrideViolation } from "../league/leagueOverrideRules.js";
 
 /** The earliest gameweek that has not finished: the next (or in-progress) deadline. */
 const NEXT_UNFINISHED_GAMEWEEK = {
@@ -373,6 +375,32 @@ export class SquadService {
         playersForValidation,
         availableFunds
       );
+
+      if (typeof tx.leagueMember?.findMany === "function") {
+        const memberships: Array<{ league?: any }> = await tx.leagueMember.findMany({
+          where: {
+            squadId,
+            status: { in: [MembershipStatus.ACTIVE, MembershipStatus.PENDING] },
+          },
+          include: { league: true },
+        });
+        const overrideViolations = memberships
+          .map((membership) => membership.league)
+          .filter((league): league is any => Boolean(league))
+          .map((league) =>
+            findLeagueSquadOverrideViolation(
+              league,
+              dbPlayers.map((player) => ({
+                teamId: player.teamId,
+                price: Number(player.price),
+              }))
+            )
+          )
+          .filter((violation): violation is string => Boolean(violation));
+        if (overrideViolations.length > 0) {
+          throw new SquadValidationError(overrideViolations);
+        }
+      }
 
       const budgetRemaining = Math.round((availableFunds - validated.totalCost) * 10) / 10;
       const playerMap = new Map(dbPlayers.map((p) => [p.id, p]));

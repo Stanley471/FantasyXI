@@ -435,6 +435,22 @@ export default function LeagueDetailPage({
           </div>
         </div>
 
+        {league.isPrivate &&
+          (league.squadBudget != null || league.maxPlayersPerClub != null) && (
+            <div className="flex flex-wrap gap-2 pt-3 text-[11px] text-slate-400">
+              {league.squadBudget != null && (
+                <span className="px-2.5 py-1 rounded-md bg-slate-950/60 border border-slate-800">
+                  Squad budget: £{Number(league.squadBudget).toFixed(1)}m
+                </span>
+              )}
+              {league.maxPlayersPerClub != null && (
+                <span className="px-2.5 py-1 rounded-md bg-slate-950/60 border border-slate-800">
+                  Max per club: {league.maxPlayersPerClub}
+                </span>
+              )}
+            </div>
+          )}
+
         {/* User Status / Action Bar */}
         <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>

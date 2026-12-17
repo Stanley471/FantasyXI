@@ -7,6 +7,8 @@ import {
   batchPlayerStats,
   getPlayerAnalytics,
   getMarketTrends,
+  getPlayerXPProjection,
+  getGameweekXPProjections,
 } from "../controllers/player.controller.js";
 import { requireAuth } from "../middleware/authMiddleware.js";
 import { authenticatedRateLimiter } from "../middleware/rateLimiter.js";
@@ -25,11 +27,17 @@ router.get("/stats/ownership", getOwnershipAndCaptaincyStats);
 // GET /api/v1/players/market-trends
 router.get("/market-trends", getMarketTrends);
 
+// GET /api/v1/players/xp-projections (bulk gameweek projections; keep before /:id)
+router.get("/xp-projections", getGameweekXPProjections);
+
 // POST /api/v1/players/batch-stats (authenticated, rate limited)
 router.post("/batch-stats", requireAuth, authenticatedRateLimiter, batchPlayerStats);
 
 // GET /api/v1/players/:id/analytics (xP and fixture difficulty)
 router.get("/:id/analytics", getPlayerAnalytics);
+
+// GET /api/v1/players/:id/xp-projection (ICT-based expected points)
+router.get("/:id/xp-projection", getPlayerXPProjection);
 
 // GET /api/v1/players/:id
 router.get("/:id", getPlayerById);

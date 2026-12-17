@@ -11,6 +11,11 @@ import {
 import { liveService } from "../services/live/liveService.js";
 import type { PrivacyViewer } from "../services/privacy/displayName.js";
 import { enqueueLeagueInviteEmail } from "../queues/jobQueue.js";
+import {
+  hybridCupService,
+  HybridCupNotFoundError,
+} from "../services/league/hybridCupService.js";
+import { HybridCupValidationError } from "../services/league/hybridCupScheduler.js";
 
 /**
  * Viewer identity for name masking (issue #511): id + role, so the owner
@@ -85,6 +90,14 @@ function sendLeagueError(error: unknown, res: Response): boolean {
   }
   if (error instanceof LeagueValidationError) {
     res.status(400).json({ success: false, message: error.message });
+    return true;
+  }
+  if (error instanceof HybridCupValidationError) {
+    res.status(400).json({ success: false, message: error.message });
+    return true;
+  }
+  if (error instanceof HybridCupNotFoundError) {
+    res.status(404).json({ success: false, message: error.message });
     return true;
   }
   return false;
@@ -663,5 +676,117 @@ export async function resolveSwissRound(req: Request, res: Response): Promise<vo
     res.json({ success: true, data: state });
   } catch (error) {
     res.status(400).json({ success: false, message: (error as Error).message });
+  }
+}
+
+function parseHybridCupInteger(value: unknown): number | null {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) ? parsed : null;
+}
+
+/**
+ * POST /api/v1/leagues/:leagueId/cup/hybrid
+ * Body: { startGameweekId, groupCount, qualifiersPerGroup, legs?, seededMemberIds? }
+ */
+export async function createHybridCup(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({ success: false, message: "Authentication required to schedule a cup" });
+      return;
+    }
+    const leagueId = String(req.params.leagueId ?? req.params.id ?? "");
+    const startGameweekId = parseHybridCupInteger(req.body?.startGameweekId);
+    const groupCount = parseHybridCupInteger(req.body?.groupCount);
+    const qualifiersPerGroup = parseHybridCupInteger(req.body?.qualifiersPerGroup);
+    if (!startGameweekId || !groupCount || !qualifiersPerGroup) {
+      res.status(400).json({
+        success: false,
+        message: "startGameweekId, groupCount and qualifiersPerGroup are required integers",
+      });
+      return;
+    }
+    const legs = req.body?.legs === undefined ? undefined : parseHybridCupInteger(req.body.legs);
+    if (legs !== undefined && (legs === null || legs < 1)) {
+      res.status(400).json({ success: false, message: "legs must be a positive integer" });
+      return;
+    }
+    const seededMemberIds = req.body?.seededMemberIds;
+    if (
+      seededMemberIds !== undefined &&
+      (!Array.isArray(seededMemberIds) ||
+        seededMemberIds.some((id) => typeof id !== "string" || id.length === 0))
+    ) {
+      res.status(400).json({ success: false, message: "seededMemberIds must be an array of member IDs" });
+      return;
+    }
+
+    const result = await hybridCupService.createHybridCup({
+      leagueId,
+      requesterUserId: req.user.id,
+      startGameweekId,
+      groupCount,
+      qualifiersPerGroup,
+      ...(legs !== undefined && legs !== null ? { legs } : {}),
+      ...(seededMemberIds !== undefined ? { seededMemberIds: seededMemberIds as string[] } : {}),
+    });
+    res.status(201).json({ success: true, data: result });
+  } catch (error) {
+    if (sendLeagueError(error, res)) return;
+    next(error);
+  }
+}
+
+/**
+ * GET /api/v1/leagues/:leagueId/cup/hybrid
+ * Returns group standings, group fixtures and the persisted knockout bracket.
+ */
+export async function getHybridCup(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const leagueId = String(req.params.leagueId ?? req.params.id ?? "");
+    const state = await hybridCupService.getHybridCupState(leagueId);
+    if (!state) {
+      res.status(404).json({ success: false, message: `No hybrid cup exists for league ${leagueId}` });
+      return;
+    }
+    res.json({ success: true, data: state });
+  } catch (error) {
+    if (sendLeagueError(error, res)) return;
+    next(error);
+  }
+}
+
+/**
+ * POST /api/v1/leagues/:leagueId/cup/hybrid/group-stage/resolve
+ * Locks in group standings and seeds the knockout stage once every group fixture is finished.
+ */
+export async function resolveHybridCupGroupStage(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({ success: false, message: "Authentication required to resolve the cup" });
+      return;
+    }
+    const leagueId = String(req.params.leagueId ?? req.params.id ?? "");
+    const league = await leagueService.getLeagueById(leagueId, req.user.id);
+    if (league.creatorId !== req.user.id) {
+      res.status(403).json({ success: false, message: "Only the league creator can resolve the cup" });
+      return;
+    }
+    const result = await hybridCupService.resolveGroupStage(leagueId);
+    res.json({ success: true, data: result });
+  } catch (error) {
+    if (sendLeagueError(error, res)) return;
+    next(error);
   }
 }

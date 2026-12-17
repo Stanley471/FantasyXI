@@ -310,6 +310,10 @@ model Player {
   goalsScored              Int      @default(0) @map("goals_scored")
   assists                  Int      @default(0)
   cleanSheets              Int      @default(0) @map("clean_sheets")
+  influence                Decimal? @db.Decimal(8, 2)
+  creativity               Decimal? @db.Decimal(8, 2)
+  threat                   Decimal? @db.Decimal(8, 2)
+  ictIndex                 Decimal? @map("ict_index") @db.Decimal(8, 2)
   form                     Decimal? @db.Decimal(4, 1)
   status                   String?  @default("a")
   news                     String?
@@ -406,6 +410,10 @@ model PlayerGameweekStats {
   bps         Int     @default(0)
   bonus       Int     @default(0)
   totalPoints Int     @default(0) @map("total_points")
+  influence   Decimal? @db.Decimal(8, 2)
+  creativity  Decimal? @db.Decimal(8, 2)
+  threat      Decimal? @db.Decimal(8, 2)
+  ictIndex    Decimal? @map("ict_index") @db.Decimal(8, 2)
 
   // Relations
   player   Player   @relation(fields: [playerId], references: [id])
@@ -487,6 +495,8 @@ model League {
   /// that the committed stake lies within [minBuyIn, maxBuyIn]
   minBuyIn        Decimal?     @map("min_buy_in") @db.Decimal(10, 2)
   maxBuyIn        Decimal?     @map("max_buy_in") @db.Decimal(10, 2)
+  squadBudget     Decimal?     @map("squad_budget") @db.Decimal(6, 1)
+  maxPlayersPerClub Int?       @map("max_players_per_club")
   startGameweekId Int          @map("start_gameweek_id")
   endGameweekId   Int          @map("end_gameweek_id")
   createdAt       DateTime     @default(now()) @map("created_at")
@@ -505,6 +515,7 @@ model League {
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
+  playoffBrackets PlayoffBracket[]
 
   @@index([status, isPrivate])
   @@index([entryFee])
@@ -823,6 +834,10 @@ model LeagueFixture {
   winnerMemberId String? @map("winner_member_id")
   /// How a knockout match was decided: score, goals_scored, goals_conceded, coin_toss or bye.
   tiebreakReason String? @map("tiebreak_reason")
+  /// Tournament stage for cup fixtures: GROUP or KNOCKOUT.
+  cupStage       String? @map("cup_stage")
+  /// Group label for group-stage cup fixtures, for example A, B or C.
+  cupGroup       String? @map("cup_group")
 
   // Relations
   league     League        @relation(fields: [leagueId], references: [id], onDelete: Cascade)
@@ -832,6 +847,7 @@ model LeagueFixture {
 
   @@unique([leagueId, gameweekId, homeMemberId, isCup])
   @@index([leagueId, isCup, playoffRound])
+  @@index([leagueId, isCup, cupStage, playoffRound])
   @@map("league_fixtures")
 }
 
@@ -1713,10 +1729,17 @@ model PlayoffBracket {
   leagueId         String   @map("league_id")
   format           Int      // 16, 32, 64, 128
   status           String   @default("CREATED") // CREATED, IN_PROGRESS, COMPLETED
+  stage            String   @default("KNOCKOUT") @map("stage") // GROUP_STAGE, KNOCKOUT, COMPLETED
   startGameweekId  Int      @map("start_gameweek_id")
   currentRound     Int      @default(1) @map("current_round")
   totalRounds      Int      @map("total_rounds")
   championMemberId String?  @map("champion_member_id")
+  groupCount       Int?     @map("group_count")
+  groupRounds      Int?     @map("group_rounds")
+  qualifiersPerGroup Int?   @map("qualifiers_per_group")
+  knockoutStartGameweekId Int? @map("knockout_start_gameweek_id")
+  knockoutSize     Int?     @map("knockout_size")
+  knockoutRounds   Int?     @map("knockout_rounds")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -1775,5 +1798,4 @@ model FplThrottleTelemetry {
 
   @@index([endpointKey, recordedAt(sort: Desc)])
   @@map("fpl_throttle_telemetry")
-}
 }
