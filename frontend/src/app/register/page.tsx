@@ -37,20 +37,22 @@ function RegisterForm() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    const trimmedUsername = username.trim();
+    const trimmedEmail = email.trim();
 
     // Client-side validations
-    if (!username.trim() || !email.trim() || !password) {
+    if (!trimmedUsername || !trimmedEmail || !password) {
       setErrorMsg("Please complete all required fields.");
       return;
     }
 
-    if (username.trim().length < 3 || username.trim().length > 20) {
+    if (trimmedUsername.length < 3 || trimmedUsername.length > 20) {
       setErrorMsg("Username must be between 3 and 20 characters.");
       return;
     }
 
     const usernameRegex = /^[a-zA-Z0-9_]+$/;
-    if (!usernameRegex.test(username.trim())) {
+    if (!usernameRegex.test(trimmedUsername)) {
       setErrorMsg("Username can only contain letters, numbers, and underscores.");
       return;
     }
@@ -82,9 +84,9 @@ function RegisterForm() {
           };
         };
       }>("/api/v1/auth/register", {
-        email: email.trim(),
+        email: trimmedEmail,
         password,
-        username: username.trim(),
+        username: trimmedUsername,
         name: name.trim() || undefined,
       });
 
@@ -195,6 +197,7 @@ function RegisterForm() {
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
+              onBlur={() => setUsername((value) => value.trim())}
               placeholder="stanley_xi"
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c] transition-colors font-mono"
             />
@@ -217,6 +220,7 @@ function RegisterForm() {
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              onBlur={() => setEmail((value) => value.trim())}
               placeholder="manager@fantasyxi.com"
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c] transition-colors"
             />

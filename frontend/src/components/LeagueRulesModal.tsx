@@ -369,9 +369,11 @@ export const LeagueRulesModal: React.FC<LeagueRulesModalProps> = ({
           border-radius: 8px;
           box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
           max-width: 600px;
+          min-width: 0;
           width: 90%;
           max-height: 90vh;
-          overflow-y: auto;
+          overflow: hidden;
+          box-sizing: border-box;
           display: flex;
           flex-direction: column;
         }
@@ -411,6 +413,8 @@ export const LeagueRulesModal: React.FC<LeagueRulesModalProps> = ({
           padding: 20px;
           flex: 1;
           overflow-y: auto;
+          overflow-x: hidden;
+          min-width: 0;
         }
 
         .modal-footer {
@@ -442,7 +446,7 @@ export const LeagueRulesModal: React.FC<LeagueRulesModalProps> = ({
 
         .info-list > div {
           display: grid;
-          grid-template-columns: 120px 1fr;
+          grid-template-columns: 120px minmax(0, 1fr);
           gap: 12px;
         }
 
@@ -512,6 +516,8 @@ export const LeagueRulesModal: React.FC<LeagueRulesModalProps> = ({
 
         .prize-table {
           width: 100%;
+          max-width: 100%;
+          table-layout: fixed;
           border-collapse: collapse;
           margin: 16px 0;
           font-size: 0.9rem;
@@ -524,12 +530,14 @@ export const LeagueRulesModal: React.FC<LeagueRulesModalProps> = ({
           font-weight: 600;
           color: #374151;
           border-bottom: 2px solid #d1d5db;
+          overflow-wrap: anywhere;
         }
 
         .prize-table td {
           padding: 10px;
           border-bottom: 1px solid #e5e7eb;
           color: #1f2937;
+          overflow-wrap: anywhere;
         }
 
         .prize-table tr:last-child td {
@@ -606,12 +614,20 @@ export const LeagueRulesModal: React.FC<LeagueRulesModalProps> = ({
 
         @media (max-width: 640px) {
           .modal-content {
-            width: 95%;
+            width: calc(100% - 24px);
+            max-width: calc(100vw - 24px);
             max-height: 95vh;
           }
 
+          .modal-header,
+          .modal-body,
+          .modal-footer {
+            padding-left: 12px;
+            padding-right: 12px;
+          }
+
           .info-list > div {
-            grid-template-columns: 100px 1fr;
+            grid-template-columns: minmax(0, 100px) minmax(0, 1fr);
           }
 
           .prize-table {
