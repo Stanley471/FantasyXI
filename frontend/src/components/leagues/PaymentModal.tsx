@@ -17,11 +17,14 @@ import {
 } from "@/components/ui/Icons";
 import {
   depositToSorobanEscrow,
+  prepareDepositTransaction,
   DepositCancelledError,
   SorobanDepositTimeoutError,
   type FeeEstimate,
 } from "@/lib/stellar/sorobanDeposit";
 import { mapDepositErrorToMessage } from "@/lib/stellar/depositErrorMessage";
+import { buildSep7TransactionUri, type Sep7SubmissionResult } from "@/lib/stellar/sep7";
+import { Sep7DeepLinkModal } from "@/components/wallet/Sep7DeepLinkModal";
 
 export interface PaymentModalProps {
   isOpen: boolean;
@@ -79,6 +82,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [confirmedTxHash, setConfirmedTxHash] = useState<string | null>(null);
   const [canDeposit, setCanDeposit] = useState<boolean>(false);
   const [feeEstimate, setFeeEstimate] = useState<FeeEstimate | null>(null);
+  const [isPreparingSep7, setIsPreparingSep7] = useState<boolean>(false);
+  const [isSep7ModalOpen, setIsSep7ModalOpen] = useState<boolean>(false);
+  const [sep7Uri, setSep7Uri] = useState<string | null>(null);
   const feeDecision = useRef<((approved: boolean) => void) | null>(null);
   // A deposit that was signed and submitted but whose confirmation we lost track of
   // (network drop / RPC timeout). Retrying must re-check this hash, never resubmit.
@@ -225,6 +231,95 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         return;
       }
 
+      setErrorMsg(mapDepositErrorToMessage(err));
+    }
+  };
+
+  const completeDepositVerification = async (
+    txHash: string,
+    stellarAddress: string,
+    ledgerSeq?: number
+  ) => {
+    setConfirmedTxHash(txHash);
+    setStep("verifying");
+    setStatusMessage("Verifying escrow deposit with FantasyXI backend...");
+
+    await api.post(`/api/v1/leagues/${leagueId}/submit-payment`, {
+      stellarTxHash: txHash,
+      stellarAddress,
+    });
+
+    const verifyRes = await api.post<{
+      success: boolean;
+      message: string;
+      data?: unknown;
+    }>(`/api/v1/leagues/${leagueId}/verify-payment`, {
+      stellarTxHash: txHash,
+    });
+
+    if (verifyRes?.success) {
+      setStep("success");
+      setTimeout(() => {
+        onPaymentSuccess?.({ txHash, ledgerSeq });
+        onClose();
+      }, 2200);
+    } else {
+      throw new Error(verifyRes?.message || "Payment verification failed on backend");
+    }
+  };
+
+  const handlePrepareSep7Deposit = async () => {
+    if (!publicKey) {
+      openConnectModal();
+      return;
+    }
+
+    setErrorMsg(null);
+    setSep7Uri(null);
+    setIsSep7ModalOpen(false);
+    setIsPreparingSep7(true);
+    setStatusMessage("Preparing mobile signing request...");
+    try {
+      setConnectedAccount(publicKey);
+      const prepared = await prepareDepositTransaction({
+        escrowContractId: effectiveContractId,
+        leagueId,
+        userPublicKey: publicKey,
+        onProgress: setStatusMessage,
+      });
+      const uri = buildSep7TransactionUri(
+        {
+          xdr: prepared.preparedXdr,
+          message: `Deposit ${requirement?.entryFee ?? entryFee} USDC into ${leagueName}`,
+          networkPassphrase: prepared.networkPassphrase,
+          originDomain:
+            typeof window !== "undefined" ? window.location.hostname : undefined,
+          publicKey,
+          callbackUrl: process.env.NEXT_PUBLIC_SEP7_CALLBACK_URL || undefined,
+        },
+        { allowInsecureLocalhost: process.env.NODE_ENV !== "production" }
+      );
+      setSep7Uri(uri);
+      setIsSep7ModalOpen(true);
+      setStatusMessage("");
+    } catch (err: unknown) {
+      setErrorMsg(mapDepositErrorToMessage(err));
+      setStatusMessage("");
+    } finally {
+      setIsPreparingSep7(false);
+    }
+  };
+
+  const handleSep7Submitted = async (result: Sep7SubmissionResult) => {
+    if (!result.txHash || !publicKey) {
+      return;
+    }
+    setIsSep7ModalOpen(false);
+    setErrorMsg(null);
+    try {
+      await completeDepositVerification(result.txHash, publicKey, result.ledger);
+    } catch (err: unknown) {
+      setStep("idle");
       setErrorMsg(mapDepositErrorToMessage(err));
     }
   };
@@ -555,19 +650,33 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                     </button>
                   )}
 
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="lg"
-                    onClick={handleWalletDeposit}
-                    disabled={isWorking || !publicKey || !canDeposit}
-                    className="w-full justify-center uppercase font-bold tracking-wide text-xs py-3.5"
-                  >
-                    <IconWallet className="w-4 h-4 mr-2" />
-                    Pay {requirement?.entryFee ?? entryFee} USDC
-                  </Button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      onClick={handleWalletDeposit}
+                      disabled={isWorking || isPreparingSep7 || !publicKey || !canDeposit}
+                      className="w-full justify-center uppercase font-bold tracking-wide text-xs py-3.5"
+                    >
+                      <IconWallet className="w-4 h-4 mr-2" />
+                      Pay {requirement?.entryFee ?? entryFee} USDC
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="lg"
+                      onClick={handlePrepareSep7Deposit}
+                      isLoading={isPreparingSep7}
+                      disabled={isWorking || isPreparingSep7 || !publicKey || !canDeposit}
+                      className="w-full justify-center uppercase font-bold tracking-wide text-xs py-3.5 bg-slate-800 text-white border-slate-700 hover:bg-slate-700"
+                      leftIcon={<IconWallet className="w-4 h-4" />}
+                    >
+                      Mobile signing link
+                    </Button>
+                  </div>
                   <p className="text-[11px] text-slate-500 text-center">
-                    Invokes <code className="text-emerald-400">deposit(participant, league_id)</code> directly through your selected wallet.
+                    Signs <code className="text-emerald-400">deposit(participant, league_id)</code> through your selected wallet or a SEP-0007 mobile wallet link.
                   </p>
                 </div>
               )}
@@ -650,6 +759,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           <span>Non-custodial Soroban escrow &bull; 100% on-chain verifiable</span>
         </div>
       </div>
+
+      <Sep7DeepLinkModal
+        isOpen={isSep7ModalOpen}
+        onClose={() => setIsSep7ModalOpen(false)}
+        uri={sep7Uri}
+        title="Mobile escrow deposit"
+        description="Scan or open this SEP-0007 request to sign the escrow deposit on your phone."
+        onSubmitted={handleSep7Submitted}
+      />
     </div>
   );
 };
