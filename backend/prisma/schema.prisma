@@ -109,6 +109,19 @@ enum SorobanSubmissionStatus {
   DROPPED
 }
 
+/// Lifecycle of the automated Champion Trophy SBT mint for a settled league.
+/// PENDING: queued and waiting for a worker. SUBMITTED: transaction sent but
+/// not yet confirmed. CONFIRMED: trophy is live on Soroban. FAILED: retryable
+/// failure scheduled for nextAttemptAt. SKIPPED: terminal failure needing
+/// operator attention (for example a champion without a linked wallet).
+enum ChampionTrophyMintStatus {
+  PENDING
+  SUBMITTED
+  CONFIRMED
+  FAILED
+  SKIPPED
+}
+
 /// Lifecycle of a payout isolated in the dead-letter queue.
 /// PENDING: awaiting automatic (recoverable only) or manual retry.
 /// RETRYING: claimed by a retry attempt; guards against concurrent double payouts.
@@ -505,11 +518,39 @@ model League {
   seasons       LeagueSeason[]
   depositExceptions DepositException[]
   collusionFlags LeagueCollusionFlag[]
+  championTrophyMints ChampionTrophyMint[]
 
   @@index([status, isPrivate])
   @@index([entryFee])
   @@index([maxMembers])
   @@map("leagues")
+}
+
+/// Durable idempotency and audit record for Champion Trophy SBT mints (issue #619).
+model ChampionTrophyMint {
+  id             String                   @id @default(uuid())
+  leagueId       String                   @map("league_id")
+  season         String
+  championUserId String?                  @map("champion_user_id")
+  stellarAddress String?                  @map("stellar_address")
+  tokenId        String?                  @map("token_id")
+  metadataHash   String?                  @map("metadata_hash")
+  status         ChampionTrophyMintStatus @default(PENDING)
+  attempts       Int                      @default(0)
+  nextAttemptAt  DateTime                 @default(now()) @map("next_attempt_at")
+  lockedUntil    DateTime?                @map("locked_until")
+  txHash         String?                  @unique @map("tx_hash")
+  ledgerSeq      Int?                     @map("ledger_seq")
+  errorMessage   String?                  @map("error_message")
+  confirmedAt    DateTime?                @map("confirmed_at")
+  createdAt      DateTime                 @default(now()) @map("created_at")
+  updatedAt      DateTime                 @updatedAt @map("updated_at")
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, season])
+  @@index([status, nextAttemptAt])
+  @@map("champion_trophy_mints")
 }
 
 /// Scores calculated with a league's custom rule set, isolated from global squad scores.
