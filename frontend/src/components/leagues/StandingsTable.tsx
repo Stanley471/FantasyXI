@@ -263,8 +263,8 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
   };
 
   return (
-    <div className="w-full overflow-x-auto">
-      <table className="w-full text-left border-collapse text-xs">
+    <div className="w-full md:overflow-x-auto">
+      <table className="hidden md:table w-full text-left border-collapse text-xs">
         <thead>
           <tr className="border-b border-pitch-border text-slate-400 uppercase font-semibold text-[11px] bg-slate-950/50">
             <SortableHeader
@@ -457,6 +457,97 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
           })}
         </tbody>
       </table>
+
+      {/* Mobile: one card per manager, same fields as a table row (#703). */}
+      <ul className="md:hidden space-y-2" aria-label="League standings">
+        {sortedStandings.map((entry) => {
+          const isMe = currentUserId && entry.userId === currentUserId;
+          const prize = getProjectedPrize(entry.rank);
+          const change = rankChanges[entry.userId] ?? 0;
+          const escrow =
+            entryFee === 0
+              ? "Free league"
+              : entry.membershipStatus === MembershipStatus.ACTIVE
+                ? "Confirmed"
+                : "Pending Fee";
+
+          return (
+            <li
+              key={entry.userId}
+              data-testid="standings-card"
+              onClick={onSelectEntry ? () => onSelectEntry(entry.userId) : undefined}
+              onKeyDown={
+                onSelectEntry
+                  ? (e) => e.key === "Enter" && onSelectEntry(entry.userId)
+                  : undefined
+              }
+              tabIndex={onSelectEntry ? 0 : undefined}
+              className={`rounded-xl border border-pitch-border bg-slate-950/40 p-3 ${
+                onSelectEntry ? "cursor-pointer" : ""
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  {getRankBadge(entry.rank)}
+                  <div className="min-w-0">
+                    <p
+                      className={`font-bold text-sm truncate ${
+                        isMe ? "text-emerald-400" : "text-white"
+                      }`}
+                    >
+                      {entry.squadName || "Fantasy Squad"}
+                      {isMe && (
+                        <span className="ml-2 text-[10px] uppercase font-bold tracking-wide text-emerald-400/80">
+                          You
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-slate-400">@{entry.username}</p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="font-mono font-black text-sm text-white">
+                    {entry.totalPoints}
+                    <span className="text-[10px] text-slate-500 ml-1">pts</span>
+                  </p>
+                  {change !== 0 && (
+                    <p
+                      className={`text-[10px] font-bold font-mono ${
+                        change > 0 ? "text-emerald-400" : "text-rose-400"
+                      }`}
+                    >
+                      {change > 0 ? "▲" : "▼"} {Math.abs(change)}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                <dt className="text-slate-500">Escrow</dt>
+                <dd className="text-slate-300">{escrow}</dd>
+                <dt className="text-slate-500">Best GW</dt>
+                <dd className="font-mono text-slate-300">
+                  {entry.bestGameweekPoints ?? "—"} pts
+                </dd>
+                {livePoints && (
+                  <>
+                    <dt className="text-slate-500">Live GW</dt>
+                    <dd className="font-mono font-bold text-emerald-400">
+                      {livePoints[entry.userId] ?? 0}
+                    </dd>
+                  </>
+                )}
+                {prizePool > 0 && (
+                  <>
+                    <dt className="text-slate-500">Projected USDC</dt>
+                    <dd className="font-mono font-black text-amber-400">{prize ?? "—"}</dd>
+                  </>
+                )}
+              </dl>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 };
