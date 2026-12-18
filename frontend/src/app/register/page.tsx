@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { api, ApiError } from "@/lib/api";
 import { redirectToGoogleSignIn, safeReturnTo } from "@/lib/googleAuth";
-import { IconFootball, IconGoogle, IconAlertCircle, IconCheck } from "@/components/ui/Icons";
+import { IconFootball, IconGoogle, IconAlertCircle, IconCheck, IconEye, IconEyeOff } from "@/components/ui/Icons";
 import { Button } from "@/components/ui/Button";
 
 function RegisterForm() {
@@ -37,20 +37,22 @@ function RegisterForm() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    const trimmedUsername = username.trim();
+    const trimmedEmail = email.trim();
 
     // Client-side validations
-    if (!username.trim() || !email.trim() || !password) {
+    if (!trimmedUsername || !trimmedEmail || !password) {
       setErrorMsg("Please complete all required fields.");
       return;
     }
 
-    if (username.trim().length < 3 || username.trim().length > 20) {
+    if (trimmedUsername.length < 3 || trimmedUsername.length > 20) {
       setErrorMsg("Username must be between 3 and 20 characters.");
       return;
     }
 
     const usernameRegex = /^[a-zA-Z0-9_]+$/;
-    if (!usernameRegex.test(username.trim())) {
+    if (!usernameRegex.test(trimmedUsername)) {
       setErrorMsg("Username can only contain letters, numbers, and underscores.");
       return;
     }
@@ -82,10 +84,11 @@ function RegisterForm() {
           };
         };
       }>("/api/v1/auth/register", {
-        email: email.trim(),
+        email: trimmedEmail,
         password,
-        username: username.trim(),
+        username: trimmedUsername,
         name: name.trim() || undefined,
+        referralCode: searchParams.get("ref") || undefined,
       });
 
       if (response?.data?.token && response?.data?.user) {
@@ -162,7 +165,7 @@ function RegisterForm() {
         </div>
 
         {/* Registration Form */}
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} autoComplete="on" className="space-y-4">
           <div>
             <label
               htmlFor="name"
@@ -190,11 +193,13 @@ function RegisterForm() {
             </label>
             <input
               id="username"
+              name="username"
               type="text"
               required
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
+              onBlur={() => setUsername((value) => value.trim())}
               placeholder="stanley_xi"
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c] transition-colors font-mono"
             />
@@ -212,11 +217,13 @@ function RegisterForm() {
             </label>
             <input
               id="email"
+              name="email"
               type="email"
               required
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              onBlur={() => setEmail((value) => value.trim())}
               placeholder="manager@fantasyxi.com"
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c] transition-colors"
             />
@@ -233,13 +240,16 @@ function RegisterForm() {
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors"
+                aria-label={showPassword ? "Hide passwords" : "Show passwords"}
+                aria-pressed={showPassword}
+                className="rounded text-slate-400 hover:text-slate-700 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#37003c]"
               >
-                {showPassword ? "Hide" : "Show"}
+                {showPassword ? <IconEyeOff size={18} aria-hidden="true" /> : <IconEye size={18} aria-hidden="true" />}
               </button>
             </div>
             <input
               id="password"
+              name="password"
               type={showPassword ? "text" : "password"}
               required
               autoComplete="new-password"
@@ -259,6 +269,7 @@ function RegisterForm() {
             </label>
             <input
               id="confirmPassword"
+              name="confirmPassword"
               type={showPassword ? "text" : "password"}
               required
               autoComplete="new-password"

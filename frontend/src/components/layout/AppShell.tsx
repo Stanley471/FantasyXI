@@ -9,6 +9,8 @@ import { MobileNavDrawer } from "./MobileNavDrawer";
 import { OfflineIndicator } from "./OfflineIndicator";
 import { PushNotificationPrompt } from "./PushNotificationPrompt";
 import { NotificationDrawer } from "./NotificationDrawer";
+import { LocaleSwitcher } from "./LocaleSwitcher";
+import { useLocale } from "@/context/LocaleContext";
 import {
   StellarNetworkBadge,
   StellarNetworkBanner,
@@ -28,6 +30,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [unreadCount, setUnreadCount] = useState(0);
   const networkStatus = useStellarNetworkStatus();
   const { publicKey, openConnectModal } = useWallet();
+  const { t } = useLocale();
 
   useEffect(() => {
     let cancelled = false;
@@ -85,7 +88,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <IconSearch className="absolute left-3.5 w-4 h-4 text-slate-400 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search leagues, teams, or players..."
+              placeholder={t("header.searchPlaceholder")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-10 pr-4 py-2 text-xs bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-[#37003c]/20 focus:border-[#37003c] transition-all text-slate-700 placeholder:text-slate-400"
@@ -94,12 +97,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
           {/* Top Right Quick Actions & Connect Wallet */}
           <div className="flex items-center gap-3">
+            <LocaleSwitcher />
             <StellarNetworkBadge snapshot={networkStatus} />
 
             {/* Notification Bell */}
             <button
               type="button"
-              title="Notifications"
+              title={t("header.notifications")}
               onClick={() => setIsNotificationsOpen(true)}
               className="relative p-2 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
             >
@@ -116,7 +120,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-[#37003c] text-white hover:bg-[#28002c] shadow-sm transition-all"
             >
               <IconWallet className="w-3.5 h-3.5 text-[#00ff87]" />
-              <span>{publicKey ? `${publicKey.slice(0, 4)}...${publicKey.slice(-4)}` : "Connect Wallet"}</span>
+              <span>{publicKey ? `${publicKey.slice(0, 4)}...${publicKey.slice(-4)}` : t("header.connectWallet")}</span>
             </button>
           </div>
         </header>

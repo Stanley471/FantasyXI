@@ -5,6 +5,7 @@ import { AuthProvider } from "@/context/AuthContext";
 import { WalletProvider } from "@/context/WalletContext";
 import { ToastProvider } from "@/context/ToastContext";
 import { ThemeProvider } from "@/context/ThemeContext";
+import { LocaleProvider } from "@/context/LocaleContext";
 import { ThemeScript } from "@/components/theme/ThemeScript";
 import { AppShell } from "@/components/layout/AppShell";
 import { TelemetryProvider } from "@/components/layout/TelemetryProvider";
@@ -71,6 +72,17 @@ export default function RootLayout({
               </ToastProvider>
             </WalletProvider>
           </AuthProvider>
+          <LocaleProvider>
+            <AuthProvider>
+              <WalletProvider>
+                <ToastProvider>
+                  <TelemetryProvider>
+                    <AppShell>{children}</AppShell>
+                  </TelemetryProvider>
+                </ToastProvider>
+              </WalletProvider>
+            </AuthProvider>
+          </LocaleProvider>
         </ThemeProvider>
       </body>
     </html>

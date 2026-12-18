@@ -45,6 +45,7 @@ describe("PaymentModal & Stellar SAC Branding (Issues #542, #543)", () => {
     assert.match(html, /25 USDC/i);
     assert.match(html, /Stellar Testnet/i);
     assert.match(html, /Non-custodial Soroban escrow/i);
+    assert.match(html, /XLM to USDC Swap Preview/i);
 
     // Guarantees zero mentions of legacy multi-chain deposit rails
     assert.doesNotMatch(html, /zcash/i);

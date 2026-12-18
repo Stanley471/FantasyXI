@@ -21,6 +21,7 @@ import {
   rpc,
   xdr,
 } from "@stellar/stellar-sdk";
+import { getUsdcAsset } from "../../config/stellar.js";
 import {
   getSorobanRpcServer,
   stellarConfig,
@@ -238,6 +239,12 @@ export class StellarService {
     return { oldestLedger: health.oldestLedger, latestLedger: health.latestLedger };
   }
 
+  /**
+   * Returns the sequence number of the newest ledger available from Horizon.
+   *
+   * @returns The latest ledger sequence.
+   * @throws When Horizon returns no valid ledger sequence.
+   */
   public async getHorizonLatestLedger(): Promise<number> {
     const page = await this.runHorizon((server) => server.ledgers().order("desc").limit(1).call());
     const ledger = page.records[0]?.sequence;
@@ -247,6 +254,12 @@ export class StellarService {
     return ledger;
   }
 
+  /**
+   * Reads a league directly from the escrow contract for audit reconciliation.
+   *
+   * @param leagueId - Numeric identifier of the league.
+   * @returns The on-chain league state, or `null` when it does not exist.
+   */
   public async getContractLeagueStateForAudit(
     leagueId: number | bigint
   ): Promise<OnChainLeagueState | null> {
@@ -257,6 +270,13 @@ export class StellarService {
     return client.getLeagueForAudit(leagueId);
   }
 
+  /**
+   * Reads a participant's escrowed deposit directly from the contract for auditing.
+   *
+   * @param leagueId - Numeric identifier of the league.
+   * @param participantAddress - Stellar address of the participant.
+   * @returns The deposited token amount in stroops.
+   */
   public async getContractDepositForAudit(
     leagueId: number | bigint,
     participantAddress: string
@@ -268,6 +288,12 @@ export class StellarService {
     return client.getDepositForAudit(leagueId, participantAddress);
   }
 
+  /**
+   * Reads a token balance directly from the contract for audit reconciliation.
+   *
+   * @param addressOrContractId - Stellar account or Soroban contract address.
+   * @returns The token balance in stroops.
+   */
   public async getContractTokenBalanceForAudit(
     addressOrContractId: string
   ): Promise<bigint> {
@@ -278,6 +304,11 @@ export class StellarService {
     return client.getTokenBalanceForAudit(addressOrContractId);
   }
 
+  /**
+   * Returns the configured Soroban client, creating it on first use.
+   *
+   * @returns A Soroban contract client, or `null` when configuration is incomplete.
+   */
   public getSorobanClient(): SorobanContractClient | null {
     if (this.sorobanClient) return this.sorobanClient;
     try {
@@ -295,9 +326,14 @@ export class StellarService {
   public isValidStellarAddress(address: string): boolean {
     if (!address || typeof address !== "string") return false;
     return (
-      StrKey.isValidEd25519PublicKey(address) ||
+      this.isValidStellarPublicKey(address) ||
       StrKey.isValidContract(address)
     );
+  }
+
+  /** Validate a checksummed Stellar Ed25519 account public key (G...). */
+  public isValidStellarPublicKey(publicKey: string): boolean {
+    return typeof publicKey === "string" && StrKey.isValidEd25519PublicKey(publicKey);
   }
 
   /**
@@ -652,10 +688,26 @@ export class StellarService {
     return client.resumeEnvelope(envelope);
   }
 
+  /**
+   * Fetches the current Soroban transaction status for a settlement hash.
+   *
+   * @param hash - Hex-encoded transaction hash.
+   * @returns The transaction status and its ledger when finalized.
+   */
   public async getSettlementStatus(hash: string): Promise<{ status: string; ledger?: number }> {
     return getSorobanRpcServer().getTransaction(hash);
   }
 
+  /**
+   * Settles a league through the escrow contract using the configured administrator key.
+   *
+   * @param leagueId - Numeric identifier of the league.
+   * @param winners - Winner addresses and payout amounts.
+   * @param platformFeeStroops - Platform fee denominated in stroops.
+   * @param distributionBpsOrBeforeSubmit - Optional distribution basis points or submission hook.
+   * @param beforeSubmitArg - Optional hook invoked immediately before submission.
+   * @returns The finalized contract invocation result.
+   */
   public async settleLeague(
     leagueId: number | bigint,
     winners: Array<{ winner: string; amount: string }>,
@@ -935,6 +987,28 @@ export class StellarService {
    * reported as a clean abort (no funds moved) with a retry hint; an
    * ambiguous network failure is resolved by looking the hash up on Horizon.
    */
+  /** Signs a USDC payment from `secret`; submit it with submitPathPayment. */
+  public async buildUsdcPayment(secret: string, destination: string, amount: string): Promise<{ xdr: string; hash: string }> {
+    const signer = Keypair.fromSecret(secret);
+    const account = await this.runHorizon((server) => server.loadAccount(signer.publicKey()));
+    const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: stellarConfig.networkPassphrase })
+      .addOperation(Operation.payment({ destination, asset: getUsdcAsset(), amount }))
+      .setTimeout(180)
+      .build();
+    tx.sign(signer);
+    return { xdr: tx.toXDR(), hash: Buffer.from(tx.hash()).toString("hex") };
+  }
+
+  public async lookupPayment(hash: string): Promise<"SETTLED" | "FAILED" | "NOT_FOUND"> {
+    try {
+      const record = await this.runHorizon((server) => server.transactions().transaction(hash).call());
+      return record.successful ? "SETTLED" : "FAILED";
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 404) return "NOT_FOUND";
+      throw error;
+    }
+  }
+
   public async submitPathPayment(signedXdr: string): Promise<PathPaymentSubmission> {
     const tx = TransactionBuilder.fromXDR(signedXdr, stellarConfig.networkPassphrase);
     const txHash = Buffer.from(tx.hash()).toString("hex");

@@ -503,14 +503,16 @@ export default function LeaguesPage() {
                   <div>
                     <span className="text-[10px] text-slate-400 font-sans font-semibold">Entry Fee</span>
                     <div className="font-bold text-slate-800 mt-0.5">
-                      {Number(lg.entryFee) > 0 ? `${lg.entryFee} USDC` : "Free"}
+                      {Number(lg.entryFee) > 0
+                        ? `$${Number(lg.entryFee).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`
+                        : "Free"}
                     </div>
                   </div>
 
                   <div>
                     <span className="text-[10px] text-slate-400 font-sans font-semibold">Prize Pool</span>
                     <div className="font-bold text-emerald-700 mt-0.5">
-                      ${lg.prizePool || 0} USDC
+                      ${Number(lg.prizePool || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC
                     </div>
                   </div>
 

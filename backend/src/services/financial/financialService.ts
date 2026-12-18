@@ -10,11 +10,16 @@
  * - Enforces zero lost cents via PrizeService.
  */
 
+import { applyWeeklyPot } from "./weeklyPot.js";
 import { StrKey } from "@stellar/stellar-sdk";
 import { prisma } from "../../config/db.js";
 import { stellarConfig } from "../../config/stellar.js";
 import { StellarService, stellarService } from "./stellarService.js";
 import { PrizeService } from "../league/prizeService.js";
+import {
+  findLeagueSquadOverrideViolation,
+  hasLeagueSquadOverrides,
+} from "../league/leagueOverrideRules.js";
 import { createSettlementProof } from "./settlementProof.js";
 import { payoutAuditAnchorService } from "../audit/payoutAuditAnchorService.js";
 import { EmailService, emailService } from "../email/emailService.js";
@@ -255,6 +260,28 @@ export class FinancialService {
     };
   }
 
+  /** Read-only league fee lookup for payment previews. */
+  public async getLeagueEntryFee(leagueId: string): Promise<{
+    leagueId: string;
+    leagueName: string;
+    entryFee: number;
+  }> {
+    const league = await this.db.league.findUnique({
+      where: { id: leagueId },
+      select: { id: true, name: true, entryFee: true },
+    });
+
+    if (!league) {
+      throw new FinancialNotFoundError(`League with ID ${leagueId} was not found`);
+    }
+
+    return {
+      leagueId: league.id,
+      leagueName: league.name,
+      entryFee: Number(league.entryFee),
+    };
+  }
+
   /**
    * Initiates payment for a league entry fee.
    * Returns deterministic payment instructions (destination, asset, amount, memo).
@@ -284,6 +311,7 @@ export class FinancialService {
     // Verify squad belongs to user
     const squad = await this.db.squad.findUnique({
       where: { id: squadId },
+      include: { players: { include: { player: { include: { team: true } } } } },
     });
     if (!squad || squad.userId !== userId) {
       throw new FinancialValidationError(
@@ -308,6 +336,24 @@ export class FinancialService {
       throw new FinancialForbiddenError(
         "This league is private. Accept an invitation to join before paying the entry fee."
       );
+    }
+
+    const willAttachSquad =
+      !member ||
+      (isFree
+        ? member.status !== MembershipStatus.ACTIVE
+        : member.paymentStatus === PaymentStatus.PENDING ||
+          member.paymentStatus === PaymentStatus.PAYMENT_FAILED);
+    if (hasLeagueSquadOverrides(league) && willAttachSquad) {
+      const violation = findLeagueSquadOverrideViolation(
+        league,
+        (squad.players ?? []).map((selection: any) => ({
+          teamId: selection.player?.teamId ?? 0,
+          teamName: selection.player?.team?.name ?? null,
+          price: selection.player?.price ?? selection.purchasePrice,
+        }))
+      );
+      if (violation) throw new FinancialValidationError(violation);
     }
 
     if (isFree) {
@@ -845,7 +891,7 @@ export class FinancialService {
       return new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime();
     });
 
-    const winners: SettlementWinner[] = [];
+    let winners: SettlementWinner[] = [];
     let rankOffset = 0;
     while (rankOffset < Math.min(sortedMembers.length, distribution.payouts.length)) {
       const points = sortedMembers[rankOffset].squad?.totalPoints || 0;
@@ -870,6 +916,18 @@ export class FinancialService {
         });
       }
       rankOffset = groupEnd;
+    }
+
+    // Manager of the Week side-pot (#596): carve weekly prizes out of the net pool
+    const motwPotBps = league.motwPotBps ?? 0;
+    if (motwPotBps > 0 && distribution.prizePool > 0) {
+      const scores = await this.db.squadGameweekScore.findMany({
+        where: {
+          squadId: { in: paidMembers.map((m: any) => m.squadId) },
+          gameweekId: { gte: league.startGameweekId, lte: league.endGameweekId },
+        },
+      });
+      winners = applyWeeklyPot(distribution.prizePool, motwPotBps, winners, sortedMembers, scores);
     }
 
     const proofHash = createSettlementProof({
@@ -899,7 +957,7 @@ export class FinancialService {
       netPrizePool: distribution.prizePool,
       winners,
       ...(heldWinnerUserIds.length > 0 ? { heldWinnerUserIds } : {}),
-      ...(league.payoutPreset && league.payoutPreset !== "standard" && distribution.prizePool > 0 && winners.length > 0
+      ...((motwPotBps > 0 || (league.payoutPreset && league.payoutPreset !== "standard")) && distribution.prizePool > 0 && winners.length > 0
         ? { distributionBps: PrizeService.encodeSorobanPayoutAmounts(winners.map((winner) => winner.prizeAmount), distribution.prizePool) }
         : {}),
       canSettle: heldWinnerUserIds.length === 0,

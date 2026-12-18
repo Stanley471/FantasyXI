@@ -20,7 +20,10 @@ import { logger } from "../../config/logger.js";
 import { prisma } from "../../config/db.js";
 import { stellarService, StellarService } from "./stellarService.js";
 import { FinancialService } from "./financialService.js";
-import { type DecodedSorobanEvent } from "./sorobanEventIngestionService.js";
+import {
+  decodeSorobanContractEvent,
+  type DecodedSorobanEvent,
+} from "./sorobanEventIngestionService.js";
 
 export interface LedgerRange {
   startLedger: number;
@@ -342,24 +345,16 @@ export class SorobanLedgerCatchupWorker {
 
       // Replay events
       for (const event of sortedEvents) {
-        // Convert RPC event to DecodedSorobanEvent via existing ingestion service
-        // For now, we replay through the event name from the topic
-        await this.replayEvent(
-          {
-            id: `${event.ledger}-${event.txHash}-${event.eventIndex}`,
-            contractId: this.contractId,
-            eventName: (event.topic?.[1]?.toString() || "unknown").toLowerCase(),
-            category: "LeagueDeposit",
-            leagueId: null,
-            ledgerSeq: event.ledger || 0,
-            ledgerClosedAt: new Date(),
-            txHash: event.txHash || "",
-            inSuccessfulContractCall: event.inSuccessfulContractInvocation || false,
-            topics: event.topic || [],
-            payload: {},
-          },
-          metrics
-        );
+        try {
+          const decoded = decodeSorobanContractEvent(event);
+          await this.replayEvent(decoded, metrics);
+        } catch (error) {
+          logger.warn(
+            { error, eventId: event.id, ledger: event.ledger },
+            "Skipping malformed Soroban event during catch-up"
+          );
+          metrics.eventsSkipped++;
+        }
       }
 
       // Persist cursor only after all events are durably processed

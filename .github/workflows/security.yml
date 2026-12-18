@@ -36,18 +36,27 @@ jobs:
         uses: github/codeql-action/analyze@v3
 
   dependency-audit:
-    name: Dependency Audit
+    name: Dependency Vulnerability & License Audit Gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Audit Backend Dependencies
-        run: |
-          cd backend
-          npm audit --audit-level=critical || echo "Critical vulnerabilities detected in backend dependencies"
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
 
-      - name: Audit Frontend Dependencies
-        run: |
-          cd frontend
-          npm audit --audit-level=critical || echo "Critical vulnerabilities detected in frontend dependencies"
+      - name: Install Backend Dependencies for License Audit
+        working-directory: backend
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Audit Backend Vulnerabilities & Licenses
+        run: node scripts/audit-dependencies.mjs --dir backend --max-severity critical
+
+      - name: Install Frontend Dependencies for License Audit
+        working-directory: frontend
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Audit Frontend Vulnerabilities & Licenses
+        run: node scripts/audit-dependencies.mjs --dir frontend --max-severity critical

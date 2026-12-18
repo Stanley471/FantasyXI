@@ -12,6 +12,7 @@ import { Permission } from "./config/permissions.js";
 import { securityCanary } from "./middleware/securityCanary.js";
 
 import { requestReadConsistency } from "./middleware/readConsistency.js";
+import { nPlusOneMiddleware } from "./middleware/nPlusOneMiddleware.js";
 
 // Multi-tenant middleware
 import {
@@ -69,6 +70,7 @@ app.all(["/api/v1/admin/canary/:token", "/api/admin/canary/:token"], securityCan
 app.use(apiRateLimiter);
 app.use(requestSigning);
 app.use(requestReadConsistency);
+app.use(nPlusOneMiddleware);
 
 // ================================================================
 // MULTI-TENANT MIDDLEWARE STACK
