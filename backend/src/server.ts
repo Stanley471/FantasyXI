@@ -15,7 +15,7 @@ import { ApolloServer } from "@apollo/server";
 import { expressMiddleware } from "@as-integrations/express5";
 import DataLoader from "dataloader";
 import { prisma, getReadReplicaStatus, getSlowQueryCount } from "./config/db.js";
-import { closeRedisClient, getRedisClient } from "./config/redis.js";
+import { closeRedisClient, getRedisClient, warnIfRedisUnavailable } from "./config/redis.js";
 import { preferReplicaReads } from "./middleware/readConsistency.js";
 import { financialAuditLog } from "./services/audit/financialAuditLog.js";
 import { resolvers } from "./graphql/resolvers.js";
@@ -236,6 +236,8 @@ const connectionLeakDetector = createConnectionLeakDetector();
 
 async function startServer(): Promise<void> {
   connectionLeakDetector?.start();
+  // Issue #731: warn (never fail) when the optional Redis connection is unavailable
+  await warnIfRedisUnavailable();
   if (process.env.DATABASE_URL && process.env.PARTITION_ROTATION_ENABLED !== "false") {
     partitionRotationWorker.start();
   }
