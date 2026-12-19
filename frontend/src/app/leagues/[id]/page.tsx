@@ -20,6 +20,7 @@ import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
 import { ActivityFeed } from "@/components/league/ActivityFeed";
 import { CommissionerPanel } from "@/components/league/CommissionerPanel";
+import { DisputeReview } from "@/components/league/DisputeReview";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
 import { YieldEstimator } from "@/components/escrow/YieldEstimator";
@@ -663,7 +664,15 @@ export default function LeagueDetailPage({
             </ErrorBoundary>
           </div>
 
-{user && (isMember || isCreator) && <ActivityFeed leagueId={league.id} />}
+          {user && (isMember || isCreator) && <ActivityFeed leagueId={league.id} />}
+
+          <ErrorBoundary
+            name="LeagueFormTable"
+            fallbackTitle="Form table encountered an error"
+            resetKeys={[leagueId]}
+          >
+            <MiniLeagueFormTable leagueId={league.id} currentUserId={user?.id} />
+          </ErrorBoundary>
 
           {user && (isMember || isCreator) && (
             <ErrorBoundary
@@ -678,7 +687,8 @@ export default function LeagueDetailPage({
 
         {/* Right 1 Col: Prize Payout Calculator & Rules */}
         <div className="space-y-6">
-{isCreator && <CommissionerPanel leagueId={league.id} />}
+          {isCreator && <CommissionerPanel leagueId={league.id} />}
+          {isCreator && <DisputeReview leagueId={league.id} />}
 
           {league.isPrivate && isCreator && league.status === LeagueStatus.UPCOMING && (
             <InvitationManager leagueId={league.id} />
