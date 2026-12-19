@@ -16,6 +16,7 @@
     "bench:scoring": "tsx src/tests/scoringService.bench.ts",
     "bench:session": "tsx src/tests/sessionCache.bench.ts",
     "test:testnet": "tsx --test src/tests/testnetEndToEnd.test.ts",
+    "testnet:recover": "tsx src/scripts/recoverTestnetDeployment.ts",
     "db:bootstrap-tenant": "psql -U postgres -d fantasyxi -f prisma/sql/tenant_bootstrap.sql",
     "db:migrate:tenants": "tsx src/scripts/multiTenantMigration.ts",
     "db:migrate:tenants:status": "tsx src/scripts/multiTenantMigration.ts --status",

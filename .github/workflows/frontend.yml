@@ -58,3 +58,17 @@ jobs:
 
       - name: Build Next.js production bundle
         run: npm run build
+
+      - name: Install Chromium for visual and private-league E2E tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Run private-league E2E and visual regression tests
+        run: npx playwright test e2e/private-league.spec.ts
+
+      - name: Upload private-league visual artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: private-league-visual-regression
+          path: frontend/test-results/**/private-league-invitation.png
+          if-no-files-found: warn

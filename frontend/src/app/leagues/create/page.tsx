@@ -190,6 +190,7 @@ export default function CreateLeaguePage() {
               League Name <span className="text-rose-500">*</span>
             </label>
             <input
+              data-testid="league-name"
               type="text"
               required
               value={name}
@@ -304,6 +305,7 @@ export default function CreateLeaguePage() {
           {/* Visibility */}
           <label className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
             <input
+              data-testid="private-league-toggle"
               type="checkbox"
               checked={isPrivate}
               onChange={(e) => setIsPrivate(e.target.checked)}
