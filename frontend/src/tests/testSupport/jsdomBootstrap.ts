@@ -12,7 +12,11 @@ import { JSDOM } from "jsdom";
  * before `react-dom/client` guarantees that detection sees a real DOM
  * instead of permanently caching the "no DOM" fallback for the process.
  */
+function setGlobal(name: string, value: unknown) {
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+
 const bootDom = new JSDOM("<!doctype html><html><body></body></html>");
-(globalThis as Record<string, unknown>).window = bootDom.window;
-(globalThis as Record<string, unknown>).document = bootDom.window.document;
-(globalThis as Record<string, unknown>).navigator = bootDom.window.navigator;
+setGlobal("window", bootDom.window);
+setGlobal("document", bootDom.window.document);
+setGlobal("navigator", bootDom.window.navigator);

@@ -38,7 +38,7 @@ export function ReferralPayouts() {
             <span className="font-mono">{Number(p.amount).toFixed(2)} USDC</span>
             <span>{p.status === "CONFIRMED" ? "Paid" : p.status === "FAILED" ? "Failed, will retry" : "Processing"}</span>
             {p.stellarTxHash && (
-              <a className="underline" href={`${EXPLORER}/tx/${p.stellarTxHash}`} target="_blank" rel="noreferrer">
+              <a className="underline" href={`${EXPLORER}/tx/${p.stellarTxHash}`} target="_blank" rel="noopener noreferrer">
                 Transaction
               </a>
             )}

@@ -540,7 +540,7 @@ export function LeagueInteractivePanel({
               <a
                 href={`${stellarExpertBase}/contract/${escrowContractId}`}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-emerald-400 hover:text-emerald-300 underline"
               >
                 Escrow contract
@@ -549,7 +549,7 @@ export function LeagueInteractivePanel({
                 <a
                   href={`${stellarExpertBase}/contract/${usdcAssetContract}`}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-emerald-400 hover:text-emerald-300 underline"
                 >
                   USDC asset
@@ -559,7 +559,7 @@ export function LeagueInteractivePanel({
                 <a
                   href={`${stellarExpertBase}/tx/${depositEvidence.txHash}`}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-emerald-400 hover:text-emerald-300 underline"
                 >
                   Your deposit tx
@@ -569,7 +569,7 @@ export function LeagueInteractivePanel({
                 <a
                   href={`${stellarExpertBase}/ledger/${depositEvidence.ledgerSeq}`}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-emerald-400 hover:text-emerald-300 underline"
                 >
                   Ledger #{depositEvidence.ledgerSeq}

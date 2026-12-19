@@ -15,7 +15,6 @@ import {
   LeagueStatus,
 } from "@/types";
 import { StandingsTable } from "@/components/leagues/StandingsTable";
-import { MiniLeagueFormTable } from "@/components/leagues/MiniLeagueFormTable";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
@@ -25,6 +24,7 @@ import { DisputeReview } from "@/components/league/DisputeReview";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
 import { YieldEstimator } from "@/components/escrow/YieldEstimator";
+import { EscrowAuditTrail } from "@/components/escrow/EscrowAuditTrail";
 import { Sep24Modal } from "@/components/stellar/Sep24Modal";
 import { InvitationManager } from "@/components/leagues/InvitationManager";
 import { CopyButton } from "@/components/ui/CopyButton";
@@ -737,11 +737,13 @@ export default function LeagueDetailPage({
               )}
 
               <div className="flex flex-wrap gap-x-3 gap-y-2 text-[11px] font-semibold">
-                <a href={`${stellarExpertBase}/contract/${escrowContractId}`} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Escrow contract</a>
-                {usdcAssetContract && <a href={`${stellarExpertBase}/contract/${usdcAssetContract}`} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">USDC asset</a>}
-                {depositEvidence && <a href={`${stellarExpertBase}/tx/${depositEvidence.txHash}`} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Your deposit tx</a>}
-                {depositEvidence?.ledgerSeq && <a href={`${stellarExpertBase}/ledger/${depositEvidence.ledgerSeq}`} target="_blank" rel="noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Ledger #{depositEvidence.ledgerSeq}</a>}
+                <a href={`${stellarExpertBase}/contract/${escrowContractId}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Escrow contract</a>
+                {usdcAssetContract && <a href={`${stellarExpertBase}/contract/${usdcAssetContract}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">USDC asset</a>}
+                {depositEvidence && <a href={`${stellarExpertBase}/tx/${depositEvidence.txHash}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Your deposit tx</a>}
+                {depositEvidence?.ledgerSeq && <a href={`${stellarExpertBase}/ledger/${depositEvidence.ledgerSeq}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Ledger #{depositEvidence.ledgerSeq}</a>}
               </div>
+
+              <EscrowAuditTrail leagueId={String(league.id)} />
             </div>
           )}
 

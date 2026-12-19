@@ -85,7 +85,7 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ entries, cap
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-slate-500 [overflow-wrap:anywhere]">@{entry.username}</div>
+                <div className="max-w-[12rem] truncate text-xs text-slate-500" title={`@${entry.username}`}>@{entry.username}</div>
               </td>
               <td className="px-3 py-3 text-right align-middle font-mono text-base font-black text-slate-900 tabular-nums sm:px-4">
                 {formatCount(entry.points)}

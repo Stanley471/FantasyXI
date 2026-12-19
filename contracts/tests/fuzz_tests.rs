@@ -86,6 +86,54 @@ proptest! {
     }
 }
 
+// Focused race harness for issue #633. Each generated operation represents a
+// possible transaction arriving before the next transaction is observed. The
+// contract must keep its participant count, liability total, and token balance
+// aligned regardless of deposit/refund ordering or duplicate attempts.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    #[test]
+    fn fuzz_concurrent_deposit_refund_interleavings(
+        operations in prop::collection::vec((0usize..4, any::<bool>()), 1..=80),
+    ) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
+        let token = sac.address();
+        let escrow = FantasyXIEscrowClient::new(&env, &env.register(FantasyXIEscrow, ()));
+        let league_id = 9_991u64;
+        let fee = 1_000i128;
+        escrow.initialize(&admin);
+        escrow.create_league(&admin, &league_id, &fee, &token);
+
+        let users: std::vec::Vec<Address> = (0..4).map(|_| Address::generate(&env)).collect();
+        let issuer = token::StellarAssetClient::new(&env, &token);
+        for user in &users {
+            issuer.mint(user, &fee);
+        }
+
+        let mut active = [false; 4];
+        for (user_index, refund) in operations {
+            let user = &users[user_index];
+            if refund {
+                let _ = escrow.try_refund_deposit(&admin, &league_id, user);
+                active[user_index] = false;
+            } else if escrow.try_deposit(user, &league_id).is_ok() {
+                active[user_index] = true;
+            }
+
+            let expected_count = active.iter().filter(|present| **present).count() as u32;
+            let expected_total = expected_count as i128 * fee;
+            let state = escrow.get_league(&league_id).unwrap();
+            prop_assert_eq!(state.participant_count, expected_count);
+            prop_assert_eq!(state.total_deposited, expected_total);
+            prop_assert_eq!(token::Client::new(&env, &token).balance(&escrow.address), expected_total);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Stateful fuzzing: arbitrary interleavings of deposits, settlements, claims,
 // cancellations, refunds, emergency pauses, allowance changes and trustline

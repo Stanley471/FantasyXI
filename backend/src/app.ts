@@ -244,6 +244,18 @@ app.use("/api", apiV1Router);
 // GLOBAL ERROR HANDLER (MUST BE LAST)
 // ================================================================
 
+// Keep unknown routes machine-readable and consistent with controller 404s.
+app.use((req: Request, res: Response) => {
+  res.status(404).json({
+    success: false,
+    error: {
+      code: "NOT_FOUND",
+      message: "Route not found",
+      path: req.originalUrl || req.url,
+    },
+  });
+});
+
 app.use(errorHandler);
 
 export default app;

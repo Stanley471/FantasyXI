@@ -105,7 +105,7 @@ export default function LeagueInvitePage({
           <p className="text-xs text-slate-500">Ask the league creator for a new link.</p>
         </div>
       ) : (
-        <div className="bg-pitch-surface border border-pitch-border rounded-xl p-6 shadow-lg space-y-5">
+        <div data-testid="private-league-invitation" className="bg-pitch-surface border border-pitch-border rounded-xl p-6 shadow-lg space-y-5">
           <div>
             <div className="flex items-center gap-2 mb-1.5">
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
@@ -161,6 +161,7 @@ export default function LeagueInvitePage({
                   Select Squad to Enter
                 </label>
                 <select
+                  data-testid="invite-squad-select"
                   value={selectedSquadId}
                   onChange={(e) => setSelectedSquadId(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-xs focus:outline-none focus:border-emerald-500"
@@ -183,6 +184,7 @@ export default function LeagueInvitePage({
           )}
 
           <Button
+            data-testid="accept-invitation"
             type="button"
             variant="primary"
             size="md"
