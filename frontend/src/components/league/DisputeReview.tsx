@@ -72,7 +72,7 @@ export function DisputeReview({ leagueId }: { leagueId: string }) {
                 {d.evidence.map((e) => (
                   <p key={e.id} className="text-slate-400 [overflow-wrap:anywhere]">
                     • {e.description}{" "}
-                    {e.evidenceUrl && <a className="underline" href={e.evidenceUrl} target="_blank" rel="noreferrer">link</a>}
+                    {e.evidenceUrl && <a className="underline" href={e.evidenceUrl} target="_blank" rel="noopener noreferrer">link</a>}
                   </p>
                 ))}
                 {(d.status === "OPEN" || d.status === "UNDER_REVIEW") && (

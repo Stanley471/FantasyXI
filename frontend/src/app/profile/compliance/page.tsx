@@ -302,6 +302,8 @@ export default function ComplianceExportPage() {
                         {job.downloadUrl && job.status === "completed" ? (
                           <a
                             href={job.downloadUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
                             className="text-indigo-600 hover:text-indigo-700 text-sm font-medium"
                           >
                             Download (expires {job.expiresAt})
