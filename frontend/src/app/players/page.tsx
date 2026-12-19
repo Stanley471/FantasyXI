@@ -151,8 +151,18 @@ export default function PlayersPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search player by name..."
-              className="w-full min-w-0 pl-10 pr-3.5 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c]"
+              className="w-full min-w-0 pl-10 pr-9 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c]"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-700 focus-visible:ring-2 focus-visible:ring-[#37003c]/40 outline-none"
+              >
+                <span aria-hidden="true" className="block text-sm leading-none">×</span>
+              </button>
+            )}
           </div>
 
           {/* Club Dropdown */}
