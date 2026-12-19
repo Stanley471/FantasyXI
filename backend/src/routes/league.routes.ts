@@ -38,6 +38,7 @@ import { getChatMessages, postChatMessage, updateChatMessage } from "../controll
 import { requireDepositRangeProof } from "../middleware/depositRangeProof.js";
 
 import { leagueActivity } from "../services/league/activityFeedService.js";
+import { leagueEscrowAudit } from "../services/league/escrowAuditService.js";
 import { getRivalry, RivalryError } from "../services/league/rivalryService.js";
 import { leagueSettings } from "../services/league/leagueSettingsService.js";
 import { disputeReview } from "../services/league/commissionerEscrowService.js";
@@ -150,6 +151,9 @@ router.post(
 
 // Activity feed: post-deadline transfers and chips (members and creator, #587)
 router.get("/:leagueId/activity", requireAuth, leagueActivity);
+
+// Escrow audit trail: indexed Soroban contract events for a league (#635)
+router.get("/:leagueId/escrow/audit", requireAuth, leagueEscrowAudit);
 
 // Commissioner dispute review and escrow status (creator only, #590)
 router.get("/:leagueId/dispute-review", primaryReads, requireAuth, disputeReview);

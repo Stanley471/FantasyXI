@@ -7,17 +7,9 @@ import {
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
-import type { SimulationServer } from "./sorobanDeposit";
+import type { SimulationServer, WalletTransactionSigner } from "./sorobanDeposit";
 
-export interface WalletTransactionSigner {
-  (
-    xdr: string,
-    options?: {
-      networkPassphrase?: string;
-      address?: string;
-    }
-  ): Promise<{ signedTxXdr: string }>;
-}
+export type { WalletTransactionSigner };
 
 export interface ClaimPrizeParams {
   escrowContractId: string;
