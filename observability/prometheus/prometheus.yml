@@ -1,0 +1,34 @@
+# Scrape configuration for FantasyXI API and worker metrics.
+#
+# The backend exposes Prometheus text metrics on GET /metrics (protected by the
+# service key). Set FANTASYXI_METRICS_KEY to the same value configured on the
+# API and mount it as a Docker secret or file so the credential is not baked
+# into this file.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: fantasyxi-api
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/fantasyxi_metrics_key
+    static_configs:
+      - targets: ["api:5000"]
+        labels:
+          service: fantasyxi-api
+
+  - job_name: fantasyxi-worker
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/fantasyxi_metrics_key
+    static_configs:
+      - targets: ["worker:5000"]
+        labels:
+          service: fantasyxi-worker
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

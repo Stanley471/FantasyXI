@@ -1,0 +1,50 @@
+name: Load tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Load stage (smoke or full)"
+        required: false
+        default: smoke
+        type: choice
+        options:
+          - smoke
+          - full
+      spike_rate:
+        description: "Peak deadline-spike arrival rate (requests/s)"
+        required: false
+        default: "200"
+  schedule:
+    # Weekly smoke run against staging to catch deadline-path regressions.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: "0.55.0"
+      - name: Run load test
+        env:
+          BASE_URL: ${{ secrets.LOAD_TEST_BASE_URL }}
+          TOKEN: ${{ secrets.LOAD_TEST_TOKEN }}
+          LEAGUE_ID: ${{ vars.LOAD_TEST_LEAGUE_ID || '1' }}
+          SQUAD_ID: ${{ vars.LOAD_TEST_SQUAD_ID || '1' }}
+          STAGE: ${{ github.event.inputs.stage || 'smoke' }}
+          SPIKE_RATE: ${{ github.event.inputs.spike_rate || '200' }}
+        run: |
+          k6 run \
+            --env STAGE="$STAGE" \
+            --env BASE_URL="$BASE_URL" \
+            --env TOKEN="$TOKEN" \
+            --env LEAGUE_ID="$LEAGUE_ID" \
+            --env SQUAD_ID="$SQUAD_ID" \
+            --env SPIKE_RATE="$SPIKE_RATE" \
+            loadtests/gameweek-deadline.js

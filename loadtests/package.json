@@ -1,0 +1,12 @@
+{
+  "name": "fantasyxi-loadtests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "k6 load tests for FantasyXI gameweek deadline spikes (Issue #641)",
+  "scripts": {
+    "test": "node --test gameweek-deadline.test.js",
+    "smoke": "k6 run --env STAGE=smoke gameweek-deadline.js",
+    "run": "k6 run gameweek-deadline.js"
+  }
+}
