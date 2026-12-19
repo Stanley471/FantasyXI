@@ -607,6 +607,26 @@ export const DownloadIcon: React.FC<IconProps> = ({ size = 20, className = "", .
   </svg>
 );
 
+// New icons for CommandPalette
+export const KeyboardIcon: React.FC<IconProps> = ({ size = 20, className = "", ...props }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    {...props}
+  >
+    <rect width="20" height="16" x="2" y="4" rx="2" />
+    <path d="M6 8h12M6 12h12M6 16h12" />
+  </svg>
+);
+
+export const XIcon: React.FC<IconProps> = CloseIcon;
 export const EyeIcon: React.FC<IconProps> = ({ size = 20, className = "", ...props }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>
     <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
@@ -660,6 +680,9 @@ export {
   BellIcon as IconBell,
   FootballIcon as IconSun,
   MenuIcon as IconMenu,
+  KeyboardIcon as IconKeyboard,
+  XIcon as IconX,
+};
   EyeIcon as IconEye,
   EyeOffIcon as IconEyeOff,
 };

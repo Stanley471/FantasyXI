@@ -9,6 +9,7 @@ import { LocaleProvider } from "@/context/LocaleContext";
 import { ThemeScript } from "@/components/theme/ThemeScript";
 import { AppShell } from "@/components/layout/AppShell";
 import { TelemetryProvider } from "@/components/layout/TelemetryProvider";
+import { CommandPaletteProvider } from "@/components/CommandPalette";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -61,6 +62,17 @@ export default function RootLayout({
       </head>
       <body className="min-h-full flex flex-col bg-[var(--fxi-background)] text-[var(--fxi-foreground)] font-sans selection:bg-[var(--fxi-primary)] selection:text-white">
         <ThemeProvider>
+          <AuthProvider>
+            <WalletProvider>
+              <ToastProvider>
+                <TelemetryProvider>
+                  <CommandPaletteProvider>
+                    <AppShell>{children}</AppShell>
+                  </CommandPaletteProvider>
+                </TelemetryProvider>
+              </ToastProvider>
+            </WalletProvider>
+          </AuthProvider>
           <LocaleProvider>
             <AuthProvider>
               <WalletProvider>

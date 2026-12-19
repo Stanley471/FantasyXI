@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { logger } from "../config/logger.js";
 import { redactText, redactValue } from "../services/security/secretScanner.js";
+import { redactPII, redactPIIValue } from "../services/security/piiRedaction.js";
 
 export class AppError extends Error {
   public statusCode: number;
@@ -56,13 +57,16 @@ export function errorHandler(
     statusCode,
   });
 
-  logger.error(sanitizedLog, redactText(err?.message || "Unhandled server error"));
+  // Apply PII redaction on top of secret redaction (defense in depth)
+  const piiRedactedLog = redactPIIValue(sanitizedLog);
+
+  logger.error(piiRedactedLog, redactPII(err?.message || "Unhandled server error"));
 
   const isProduction = process.env.NODE_ENV === "production";
   const message =
     statusCode >= 500 && isProduction
       ? "Internal server error"
-      : redactText(err?.message || "Internal server error");
+      : redactPII(redactText(err?.message || "Internal server error"));
 
   res.status(statusCode).json({
     success: false,
