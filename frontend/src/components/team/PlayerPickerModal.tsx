@@ -7,6 +7,11 @@ import { PositionBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { IconSearch, IconClose, IconCheck, IconAlertCircle } from "@/components/ui/Icons";
 import { useVirtualList } from "@/hooks/useVirtualList";
+import {
+  KeyboardShortcutHint,
+  SQUAD_SHORTCUTS,
+  isEditableEventTarget,
+} from "@/components/team/KeyboardShortcutHint";
 
 /**
  * Slider ceiling in £m, matching the top end of real FPL player prices.
@@ -47,6 +52,30 @@ export const PlayerPickerModal: React.FC<PlayerPickerModalProps> = ({
 
   // Ref on the scrollable list container for the virtualiser
   const listRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (
+        event.key === "/" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !isEditableEventTarget(event.target)
+      ) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
 
   // Virtualise: 64 px per row, 8-row overscan
   const { virtualItems, totalHeight } = useVirtualList(players, 64, listRef, 8);
@@ -137,8 +166,12 @@ export const PlayerPickerModal: React.FC<PlayerPickerModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+            aria-label="Close transfer modal"
+            aria-keyshortcuts={SQUAD_SHORTCUTS.closeModal.ariaKeyShortcuts}
+            title="Close [Esc]"
+            className="inline-flex items-center gap-1.5 p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
           >
+            <KeyboardShortcutHint keys={SQUAD_SHORTCUTS.closeModal.keys} hideOnMobile />
             <IconClose className="w-5 h-5" />
           </button>
         </div>
@@ -149,12 +182,31 @@ export const PlayerPickerModal: React.FC<PlayerPickerModalProps> = ({
           <div className="relative">
             <IconSearch className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
+              ref={searchInputRef}
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              aria-keyshortcuts={SQUAD_SHORTCUTS.searchPlayers.ariaKeyShortcuts}
               placeholder="Search player name or club..."
-              className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c]"
+              className="w-full pl-10 pr-12 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 text-xs focus:outline-none focus:border-[#37003c] focus:ring-1 focus:ring-[#37003c]"
             />
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2">
+              <KeyboardShortcutHint keys={SQUAD_SHORTCUTS.searchPlayers.keys} hideOnMobile />
+            </span>
+          </div>
+
+          <div
+            data-testid="transfer-shortcut-hints"
+            className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500"
+          >
+            <span className="inline-flex items-center gap-1">
+              <KeyboardShortcutHint keys={SQUAD_SHORTCUTS.searchPlayers.keys} />
+              <span>Focus search</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <KeyboardShortcutHint keys={SQUAD_SHORTCUTS.closeModal.keys} />
+              <span>Close</span>
+            </span>
           </div>
 
           {/* Position & Sort Filter Bar */}

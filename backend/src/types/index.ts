@@ -270,6 +270,8 @@ export interface CreateLeagueInput {
   entryFee: number; // in USDC, >= 0
   maxMembers?: number; // default 20
   minMembers?: number; // default 2
+  maxParticipants?: number; // alias for maxMembers
+  minParticipants?: number; // alias for minMembers
   startGameweekId: number;
   endGameweekId: number;
   squadId: string; // Creator's initial squad

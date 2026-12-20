@@ -97,6 +97,83 @@ export interface H2HAnomalyReport {
 }
 
 export const MAX_LEAGUE_MEMBERS = 100_000;
+export const MIN_LEAGUE_MEMBERS = 2;
+
+export interface ParticipantBoundsInput {
+  maxMembers?: unknown;
+  minMembers?: unknown;
+  maxParticipants?: unknown;
+  minParticipants?: unknown;
+}
+
+/**
+ * Validates and normalizes league participant bounds, accepting either
+ * `maxMembers`/`minMembers` or `maxParticipants`/`minParticipants` and
+ * ensuring `maxParticipants >= minParticipants` with valid integer bounds.
+ */
+export function validateLeagueParticipantBounds(
+  input: ParticipantBoundsInput,
+  options: {
+    defaultMax?: number;
+    defaultMin?: number;
+    maxLimit?: number;
+  } = {}
+): { maxMembers: number; minMembers: number } {
+  const defaultMax = options.defaultMax ?? 20;
+  const defaultMin = options.defaultMin ?? MIN_LEAGUE_MEMBERS;
+  const maxLimit = options.maxLimit ?? MAX_LEAGUE_MEMBERS;
+
+  if (
+    input.maxMembers !== undefined &&
+    input.maxParticipants !== undefined &&
+    input.maxMembers !== input.maxParticipants
+  ) {
+    throw new LeagueValidationError(
+      "Conflicting values provided for maxMembers and maxParticipants"
+    );
+  }
+  if (
+    input.minMembers !== undefined &&
+    input.minParticipants !== undefined &&
+    input.minMembers !== input.minParticipants
+  ) {
+    throw new LeagueValidationError(
+      "Conflicting values provided for minMembers and minParticipants"
+    );
+  }
+
+  const rawMax = input.maxMembers ?? input.maxParticipants ?? defaultMax;
+  const rawMin = input.minMembers ?? input.minParticipants ?? defaultMin;
+
+  if (
+    typeof rawMax !== "number" ||
+    !Number.isInteger(rawMax) ||
+    rawMax < MIN_LEAGUE_MEMBERS ||
+    rawMax > maxLimit
+  ) {
+    throw new LeagueValidationError(
+      `Maximum participants must be an integer between ${MIN_LEAGUE_MEMBERS} and ${maxLimit}`
+    );
+  }
+
+  if (
+    typeof rawMin !== "number" ||
+    !Number.isInteger(rawMin) ||
+    rawMin < MIN_LEAGUE_MEMBERS
+  ) {
+    throw new LeagueValidationError(
+      `Minimum participants must be an integer of at least ${MIN_LEAGUE_MEMBERS}`
+    );
+  }
+
+  if (rawMax < rawMin) {
+    throw new LeagueValidationError(
+      `Maximum participants (${rawMax}) must be greater than or equal to minimum participants (${rawMin})`
+    );
+  }
+
+  return { maxMembers: rawMax, minMembers: rawMin };
+}
 
 /**
  * Real-time event published to every joined manager when the dead-league
@@ -604,19 +681,7 @@ export class LeagueService {
       }
     }
 
-    const maxMembers = input.maxMembers ?? 20;
-    const minMembers = input.minMembers ?? 2;
-
-    if (maxMembers < 2 || maxMembers > MAX_LEAGUE_MEMBERS) {
-      throw new LeagueValidationError(
-        `Maximum participants must be between 2 and ${MAX_LEAGUE_MEMBERS}`
-      );
-    }
-    if (minMembers < 2 || minMembers > maxMembers) {
-      throw new LeagueValidationError(
-        `Minimum participants must be at least 2 and cannot exceed maximum (${maxMembers})`
-      );
-    }
+    const { maxMembers, minMembers } = validateLeagueParticipantBounds(input);
 
     // Verify creator exists
     const user = await this.db.user.findUnique({

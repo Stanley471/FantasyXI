@@ -39,6 +39,11 @@ import {
   type FormTrendPoint,
 } from "@/lib/sparkline";
 import { PlayerPickerModal } from "@/components/team/PlayerPickerModal";
+import {
+  KeyboardShortcutHint,
+  SQUAD_SHORTCUTS,
+  isEditableEventTarget,
+} from "@/components/team/KeyboardShortcutHint";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { validateCompleteSquad, detectFormation } from "@/lib/formation";
 import { useSquadSolver } from "@/hooks/useSquadSolver";
@@ -830,6 +835,77 @@ export default function TeamPage() {
     }
   }, [currentGameweek, chipUsages]);
 
+  // Keyboard shortcuts for Squad Transfer and Lineup controls (#699)
+  useEffect(() => {
+    const openTransferForSelected = () => {
+      if (selectedPlayer) {
+        setActiveModalState({
+          isOpen: true,
+          requiredPosition: selectedPlayer.player.position,
+          replacingPlayer: selectedPlayer.player,
+        });
+        setSelectedPlayerId(null);
+      } else {
+        setActiveModalState({
+          isOpen: true,
+          requiredPosition: null,
+          replacingPlayer: null,
+        });
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        if (canSave && !isSaving) {
+          event.preventDefault();
+          void handleSaveSquad();
+        }
+        return;
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isEditableEventTarget(event.target)) return;
+      if (activeModalState.isOpen) return;
+
+      const key = event.key.toLowerCase();
+      if (selectedPlayer) {
+        if (key === "escape") {
+          event.preventDefault();
+          setSelectedPlayerId(null);
+        } else if (key === "t") {
+          event.preventDefault();
+          openTransferForSelected();
+        } else if (key === "c" && selectedPlayer.isStarter) {
+          event.preventDefault();
+          handlePreviewCaptaincy(selectedPlayer.playerId, "captain");
+        } else if (key === "v" && selectedPlayer.isStarter) {
+          event.preventDefault();
+          handlePreviewCaptaincy(selectedPlayer.playerId, "vice-captain");
+        }
+        return;
+      }
+
+      if (key === "t") {
+        event.preventDefault();
+        openTransferForSelected();
+      } else if (key === "a" && !isLoading) {
+        event.preventDefault();
+        void handleAutoPick();
+      }
+    };
+
+    const handleOpenTransferEvent = () => openTransferForSelected();
+
+    window.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("open-transfer-modal", handleOpenTransferEvent);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("open-transfer-modal", handleOpenTransferEvent);
+    };
+  });
+
   if (isLoading) {
     return (
       <DndContext sensors={sensors} collisionDetection={rectIntersection} onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
@@ -1174,19 +1250,31 @@ export default function TeamPage() {
                       type="button"
                       variant={selectedPlayer.isCaptain ? "primary" : "secondary"}
                       size="md"
+                      aria-keyshortcuts={SQUAD_SHORTCUTS.makeCaptain.ariaKeyShortcuts}
                       onClick={() => handlePreviewCaptaincy(selectedPlayer.playerId, "captain")}
-                      className="w-full justify-start text-xs font-bold uppercase tracking-wider"
+                      className="w-full justify-between text-xs font-bold uppercase tracking-wider"
                     >
-                      (C) Make Captain
+                      <span>(C) Make Captain</span>
+                      <KeyboardShortcutHint
+                        keys={SQUAD_SHORTCUTS.makeCaptain.keys}
+                        variant={selectedPlayer.isCaptain ? "dark" : "light"}
+                        hideOnMobile
+                      />
                     </Button>
                     <Button
                       type="button"
                       variant={selectedPlayer.isViceCaptain ? "primary" : "secondary"}
                       size="md"
+                      aria-keyshortcuts={SQUAD_SHORTCUTS.makeViceCaptain.ariaKeyShortcuts}
                       onClick={() => handlePreviewCaptaincy(selectedPlayer.playerId, "vice-captain")}
-                      className="w-full justify-start text-xs font-bold uppercase tracking-wider"
+                      className="w-full justify-between text-xs font-bold uppercase tracking-wider"
                     >
-                      (V) Make Vice-Captain
+                      <span>(V) Make Vice-Captain</span>
+                      <KeyboardShortcutHint
+                        keys={SQUAD_SHORTCUTS.makeViceCaptain.keys}
+                        variant={selectedPlayer.isViceCaptain ? "dark" : "light"}
+                        hideOnMobile
+                      />
                     </Button>
                   </>
                 )}
@@ -1194,6 +1282,7 @@ export default function TeamPage() {
                   type="button"
                   variant="secondary"
                   size="md"
+                  aria-keyshortcuts={SQUAD_SHORTCUTS.transferOut.ariaKeyShortcuts}
                   onClick={() => {
                     setActiveModalState({
                       isOpen: true,
@@ -1202,10 +1291,13 @@ export default function TeamPage() {
                     });
                     setSelectedPlayerId(null);
                   }}
-                  className="w-full justify-start text-xs font-bold uppercase tracking-wider"
+                  className="w-full justify-between text-xs font-bold uppercase tracking-wider"
                   data-testid="transfer-out-button"
                 >
-                  <IconSwap className="w-4 h-4 mr-2 opacity-70" /> Transfer Out
+                  <span className="inline-flex items-center">
+                    <IconSwap className="w-4 h-4 mr-2 opacity-70" /> Transfer Out
+                  </span>
+                  <KeyboardShortcutHint keys={SQUAD_SHORTCUTS.transferOut.keys} hideOnMobile />
                 </Button>
               </div>
               <div className="p-4 bg-slate-50 border-t border-slate-100">
@@ -1213,10 +1305,12 @@ export default function TeamPage() {
                   type="button"
                   variant="ghost"
                   size="md"
+                  aria-keyshortcuts={SQUAD_SHORTCUTS.closeModal.ariaKeyShortcuts}
                   onClick={() => setSelectedPlayerId(null)}
-                  className="w-full text-slate-500 hover:text-slate-900 font-semibold text-xs uppercase tracking-wider"
+                  className="w-full text-slate-500 hover:text-slate-900 font-semibold text-xs uppercase tracking-wider gap-2"
                 >
-                  Close
+                  <span>Close</span>
+                  <KeyboardShortcutHint keys={SQUAD_SHORTCUTS.closeModal.keys} hideOnMobile />
                 </Button>
               </div>
             </div>

@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from "react";
 import { useWallet, type WalletProviderId } from "@/context/WalletContext";
 import { IconAlertCircle, IconCheck, IconClose } from "@/components/ui/Icons";
+import { WalletAddressCopyButton } from "@/components/stellar/WalletAddressCopyButton";
 import {
   PRIMARY_WALLET_IDS,
   WALLET_META,
@@ -27,10 +28,6 @@ export interface ConnectWalletModalViewProps {
   onConnect: (walletId: WalletProviderId) => void;
   onDisconnect: () => void;
   onClose: () => void;
-}
-
-function shorten(key: string) {
-  return key.length > 14 ? `${key.slice(0, 6)}...${key.slice(-6)}` : key;
 }
 
 /** Presentational modal body; stateless so it can be rendered in tests. */
@@ -97,13 +94,16 @@ export const ConnectWalletModalView: React.FC<ConnectWalletModalViewProps> = ({
 
         {publicKey && selectedWallet && (
           <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/30">
-            <div className="min-w-0">
+            <div className="min-w-0 space-y-1">
               <div className="text-[10px] uppercase tracking-wider text-emerald-400 font-bold">
                 {WALLET_META[selectedWallet]?.name ?? selectedWallet} connected
               </div>
-              <div className="truncate text-[11px] font-mono text-slate-300 mt-1" title={publicKey}>
-                {shorten(publicKey)}
-              </div>
+              <WalletAddressCopyButton
+                publicKey={publicKey}
+                prefixChars={6}
+                suffixChars={6}
+                variant="dark"
+              />
             </div>
             <button
               type="button"

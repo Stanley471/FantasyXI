@@ -16,6 +16,7 @@ import {
   StellarNetworkBanner,
   useStellarNetworkStatus,
 } from "@/components/stellar/StellarNetworkStatus";
+import { WalletAddressCopyButton } from "@/components/stellar/WalletAddressCopyButton";
 import { FantasyXILogo } from "@/components/ui/FantasyXILogo";
 import { IconSearch, IconBell, IconSun, IconWallet, IconMenu } from "@/components/ui/Icons";
 import { api } from "@/lib/api";
@@ -113,15 +114,26 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               )}
             </button>
 
-            {/* Connect Wallet Button */}
-            <button
-              type="button"
-              onClick={openConnectModal}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-[#37003c] text-white hover:bg-[#28002c] shadow-sm transition-all"
-            >
-              <IconWallet className="w-3.5 h-3.5 text-[#00ff87]" />
-              <span>{publicKey ? `${publicKey.slice(0, 4)}...${publicKey.slice(-4)}` : t("header.connectWallet")}</span>
-            </button>
+            {/* Connect Wallet Button / Truncated Address with Copy */}
+            {publicKey ? (
+              <WalletAddressCopyButton
+                publicKey={publicKey}
+                prefixChars={4}
+                suffixChars={4}
+                variant="header"
+                showWalletIcon
+                onAddressClick={openConnectModal}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={openConnectModal}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-[#37003c] text-white hover:bg-[#28002c] shadow-sm transition-all"
+              >
+                <IconWallet className="w-3.5 h-3.5 text-[#00ff87]" />
+                <span>{t("header.connectWallet")}</span>
+              </button>
+            )}
           </div>
         </header>
 

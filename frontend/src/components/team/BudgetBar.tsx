@@ -4,6 +4,10 @@ import React from "react";
 import { SQUAD_RULES } from "@/types";
 import { IconFootball, IconAlertCircle, IconRefresh } from "@/components/ui/Icons";
 import { Button } from "@/components/ui/Button";
+import {
+  KeyboardShortcutHint,
+  SQUAD_SHORTCUTS,
+} from "@/components/team/KeyboardShortcutHint";
 
 import { useTeamStore } from "@/store/teamStore";
 
@@ -90,19 +94,21 @@ export const BudgetBar: React.FC<BudgetBarProps> = ({
         </div>
 
         {/* Right: Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {onAutoPick && (
             <Button
               type="button"
               variant="secondary"
               size="sm"
               onClick={onAutoPick}
-              className="text-xs font-semibold"
-              title="Draft a valid, balanced squad within budget"
+              aria-keyshortcuts={SQUAD_SHORTCUTS.autoPick.ariaKeyShortcuts}
+              className="text-xs font-semibold gap-1.5"
+              title="Draft a valid, balanced squad within budget [Press A]"
               data-testid="auto-pick-button"
             >
               <IconRefresh className="w-3.5 h-3.5 text-emerald-600" />
               <span>Auto-Pick Squad</span>
+              <KeyboardShortcutHint keys={SQUAD_SHORTCUTS.autoPick.keys} hideOnMobile />
             </Button>
           )}
 
@@ -126,10 +132,17 @@ export const BudgetBar: React.FC<BudgetBarProps> = ({
               disabled={!canSave || isSaving}
               isLoading={isSaving}
               onClick={onSave}
-              className="uppercase font-bold tracking-wide text-xs px-5 rounded-xl"
+              aria-keyshortcuts={SQUAD_SHORTCUTS.saveSquad.ariaKeyShortcuts}
+              title="Save squad lineup and transfers [Ctrl+S]"
+              className="uppercase font-bold tracking-wide text-xs px-5 rounded-xl gap-2"
               data-testid="save-squad-button"
             >
-              Save Squad
+              <span>Save Squad</span>
+              <KeyboardShortcutHint
+                keys={SQUAD_SHORTCUTS.saveSquad.keys}
+                variant="dark"
+                hideOnMobile
+              />
             </Button>
           )}
         </div>
