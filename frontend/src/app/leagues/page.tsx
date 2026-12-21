@@ -382,6 +382,38 @@ export default function LeaguesPage() {
               className={inputClass}
             />
           </div>
+          <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center gap-2 pt-1">
+            <span className="text-[11px] text-slate-400 uppercase font-semibold mr-1">Fee Range:</span>
+            {[
+              { label: "Free", min: "0", max: "0" },
+              { label: "<10 USDC", min: "0", max: "9.99" },
+              { label: "10-50 USDC", min: "10", max: "50" },
+            ].map((preset) => {
+              const isSelected =
+                filters.minEntryFee === preset.min && filters.maxEntryFee === preset.max;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setFilters((prev) => ({
+                      ...prev,
+                      minEntryFee: isSelected ? "" : preset.min,
+                      maxEntryFee: isSelected ? "" : preset.max,
+                    }));
+                    setPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                    isSelected
+                      ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
+                      : "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
           <div>
             <label className={labelClass}>Min size</label>
             <input
@@ -547,6 +579,48 @@ export default function LeaguesPage() {
             </div>
           ))}
         </div>
+      ) : activeTab === "my" && !debouncedSearch && !filters.status ? (
+        <EmptyState
+          icon={
+            <svg
+              className="w-16 h-16 text-emerald-400"
+              viewBox="0 0 64 64"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <circle cx="32" cy="32" r="28" className="stroke-emerald-500/30" strokeWidth="2" strokeDasharray="4 4" />
+              <path
+                d="M22 20h20v8c0 5.523-4.477 10-10 10s-10-4.477-10-10v-8z"
+                className="fill-emerald-500/15 stroke-emerald-400"
+                strokeWidth="2"
+              />
+              <path d="M22 23h-4a3 3 0 00-3 3v1a4 4 0 004 4h3M42 23h4a3 3 0 013 3v1a4 4 0 01-4 4h-3" className="stroke-emerald-400" strokeWidth="2" />
+              <path d="M32 38v6M25 46h14" className="stroke-emerald-400" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+          }
+          title="No Active Leagues Yet"
+          description="You have zero active leagues right now. Join a public competition or create your own league to start competing!"
+          action={
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                className="uppercase font-bold tracking-wide text-xs"
+                onClick={() => handleTabChange("all")}
+              >
+                Explore Public Leagues
+              </Button>
+              <Link href="/leagues/create">
+                <Button variant="primary" size="md" className="uppercase font-bold tracking-wide text-xs">
+                  Create New League
+                </Button>
+              </Link>
+            </div>
+          }
+          className="py-16 bg-pitch-surface border-pitch-border"
+        />
       ) : (
         <EmptyState
           icon={<IconTrophy className="w-6 h-6 text-amber-400" />}
@@ -554,8 +628,6 @@ export default function LeaguesPage() {
           description={
             debouncedSearch || filters.status
               ? `No leagues match your search query or status filter criteria.`
-              : activeTab === "my"
-              ? "You haven't created any leagues yet. Explore public leagues or create your own!"
               : "No public leagues match your search and filters. Create the first league now!"
           }
           action={

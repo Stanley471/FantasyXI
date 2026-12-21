@@ -568,14 +568,16 @@ model League {
   isPrivate         Boolean      @default(false) @map("is_private")
   /// Private high-roller leagues: deposits must carry a zero-knowledge proof
   /// that the committed stake lies within [minBuyIn, maxBuyIn]
-  minBuyIn          Decimal?     @map("min_buy_in") @db.Decimal(10, 2)
-  maxBuyIn          Decimal?     @map("max_buy_in") @db.Decimal(10, 2)
-  squadBudget       Decimal?     @map("squad_budget") @db.Decimal(6, 1)
-  maxPlayersPerClub Int?         @map("max_players_per_club")
-  startGameweekId   Int          @map("start_gameweek_id")
-  endGameweekId     Int          @map("end_gameweek_id")
-  createdAt         DateTime     @default(now()) @map("created_at")
-  updatedAt         DateTime     @updatedAt @map("updated_at")
+  minBuyIn        Decimal?     @map("min_buy_in") @db.Decimal(10, 2)
+  maxBuyIn        Decimal?     @map("max_buy_in") @db.Decimal(10, 2)
+  squadBudget     Decimal?     @map("squad_budget") @db.Decimal(6, 1)
+  maxPlayersPerClub Int?       @map("max_players_per_club")
+  startGameweekId Int          @map("start_gameweek_id")
+  endGameweekId   Int          @map("end_gameweek_id")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+  /// Set when a draft league is cancelled: hidden from search, data retained (issue #690)
+  deletedAt       DateTime?    @map("deleted_at")
 
   // Relations
   creator             User                   @relation("LeagueCreator", fields: [creatorId], references: [id])

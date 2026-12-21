@@ -15,6 +15,7 @@ import {
   LeagueStatus,
 } from "@/types";
 import { StandingsTable } from "@/components/leagues/StandingsTable";
+import { LeagueDetailSkeleton } from "@/components/leagues/LeagueDetailSkeleton";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
@@ -23,6 +24,7 @@ import { CommissionerPanel } from "@/components/league/CommissionerPanel";
 import { DisputeReview } from "@/components/league/DisputeReview";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
+import { LeaveLeagueModal } from "@/components/leagues/LeaveLeagueModal";
 import { YieldEstimator } from "@/components/escrow/YieldEstimator";
 import { EscrowAuditTrail } from "@/components/escrow/EscrowAuditTrail";
 import { Sep24Modal } from "@/components/stellar/Sep24Modal";
@@ -70,6 +72,9 @@ export default function LeagueDetailPage({
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isJoining, setIsJoining] = useState<boolean>(false);
+  const [showLeaveModal, setShowLeaveModal] = useState<boolean>(false);
+  const [isLeaving, setIsLeaving] = useState<boolean>(false);
+  const closeLeaveModal = useCallback(() => setShowLeaveModal(false), []);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
   const [showSep24Modal, setShowSep24Modal] = useState<boolean>(false);
@@ -265,6 +270,23 @@ export default function LeagueDetailPage({
   }, [league, leagueId, escrowContractId]);
 
   // Join league
+  const handleLeaveLeague = async () => {
+    setIsLeaving(true);
+    setErrorMessage(null);
+    try {
+      await api.post(`/api/v1/leagues/${leagueId}/leave`);
+      toast.success(`You left ${league?.name || "the league"}.`);
+      router.push("/leagues");
+    } catch (err: unknown) {
+      const msg = err instanceof ApiError ? err.message : "Could not leave the league.";
+      setErrorMessage(msg);
+      toast.error(msg);
+    } finally {
+      setIsLeaving(false);
+      setShowLeaveModal(false);
+    }
+  };
+
   const handleJoinLeague = async () => {
     if (!isAuthenticated) {
       router.push(`/login?returnTo=/leagues/${leagueId}`);
@@ -350,12 +372,7 @@ export default function LeagueDetailPage({
   const isCreator = !!user && league?.creatorId === user.id;
 
   if (isLoading) {
-    return (
-      <div className="py-24 text-center text-slate-400">
-        <div className="inline-block w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mb-3" />
-        <p className="text-xs">Loading competition standings & escrow state...</p>
-      </div>
-    );
+    return <LeagueDetailSkeleton />;
   }
 
   if (!league) {
@@ -540,6 +557,20 @@ export default function LeagueDetailPage({
           </div>
 
           <div className="flex items-center gap-2">
+            {isMember &&
+              !isCreator &&
+              myEntry?.membershipStatus !== MembershipStatus.CANCELLED &&
+              (league.status === LeagueStatus.UPCOMING || league.status === LeagueStatus.ACTIVE) && (
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="md"
+                  onClick={() => setShowLeaveModal(true)}
+                  className="uppercase font-bold tracking-wide text-xs"
+                >
+                  Leave
+                </Button>
+              )}
             {isAuthenticated && (
               <Button
                 type="button"
@@ -584,6 +615,17 @@ export default function LeagueDetailPage({
           </div>
         </div>
       </div>
+
+      <LeaveLeagueModal
+        isOpen={showLeaveModal}
+        leagueName={league.name}
+        isActive={league.status === LeagueStatus.ACTIVE}
+        entryFee={Number(league.entryFee)}
+        hasPaid={myEntry?.membershipStatus === MembershipStatus.ACTIVE}
+        isLeaving={isLeaving}
+        onConfirm={handleLeaveLeague}
+        onCancel={closeLeaveModal}
+      />
 
       {errorMessage && (
         <div className="p-3.5 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2.5 animate-shake">

@@ -67,6 +67,7 @@ function createMockDb() {
   let seq = 0;
   const addLeague = (overrides: any = {}) => {
     const league = {
+      deletedAt: null,
       id: randomUUID(),
       name: `League ${++seq}`,
       creatorId: CREATOR,
@@ -556,5 +557,23 @@ describe("League routes input validation", () => {
     assert.equal(accept.status, 401);
     const create = await fetch(`${baseUrl}/api/v1/leagues/some-id/invitations`, { method: "POST" });
     assert.equal(create.status, 401);
+  });
+
+  it("paginates public leagues discovery with page and pageSize", async () => {
+    const db = createMockDb();
+    for (let i = 0; i < 5; i++) {
+      db.addLeague({ name: `Public League ${i + 1}`, isPrivate: false });
+    }
+    const service = new LeagueService(db);
+    const page1 = await service.getLeagues(LeagueService.parseSearchFilters({ page: "1", pageSize: "2" }));
+    assert.equal(page1.items.length, 2);
+    assert.equal(page1.total, 5);
+    assert.equal(page1.page, 1);
+    assert.equal(page1.pageSize, 2);
+
+    const page3 = await service.getLeagues(LeagueService.parseSearchFilters({ page: "3", pageSize: "2" }));
+    assert.equal(page3.items.length, 1);
+    assert.equal(page3.total, 5);
+    assert.equal(page3.page, 3);
   });
 });

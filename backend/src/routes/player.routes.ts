@@ -10,6 +10,7 @@ import {
   getMarketTrends,
   getPlayerXPProjection,
   getGameweekXPProjections,
+  getPlayerGameweekBreakdown,
 } from "../controllers/player.controller.js";
 import { requireAuth } from "../middleware/authMiddleware.js";
 import { authenticatedRateLimiter } from "../middleware/rateLimiter.js";
@@ -39,6 +40,9 @@ router.post("/batch-stats", requireAuth, authenticatedRateLimiter, batchPlayerSt
 
 // GET /api/v1/players/:id/analytics (xP and fixture difficulty)
 router.get("/:id/analytics", getPlayerAnalytics);
+
+// GET /api/v1/players/:id/gameweek-breakdown (points by category per gameweek, #687)
+router.get("/:id/gameweek-breakdown", getPlayerGameweekBreakdown);
 
 // GET /api/v1/players/:id/xp-projection (ICT-based expected points)
 router.get("/:id/xp-projection", getPlayerXPProjection);

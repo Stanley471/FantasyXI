@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/Icons";
 import { useVirtualList } from "@/hooks/useVirtualList";
 import { PlayerCompareModal } from "@/components/players/PlayerCompareModal";
+import { PlayerDetailsModal } from "@/components/players/PlayerDetailsModal";
 import { MarketTrendsPanel } from "@/components/players/MarketTrendsPanel";
 
 export default function PlayersPage() {
@@ -28,6 +29,8 @@ export default function PlayersPage() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
+  const [detailsPlayer, setDetailsPlayer] = useState<Player | null>(null);
+  const closeDetails = React.useCallback(() => setDetailsPlayer(null), []);
 
   function toggleCompare(playerId: number) {
     setCompareIds((prev) => {
@@ -308,9 +311,13 @@ export default function PlayersPage() {
 
                         {/* Name */}
                         <td className="py-3 px-4" style={{ width: "18%" }}>
-                          <div className="font-bold text-slate-900 text-xs sm:text-sm truncate">
+                          <button
+                            type="button"
+                            onClick={() => setDetailsPlayer(p)}
+                            className="block max-w-full font-bold text-slate-900 text-xs sm:text-sm truncate text-left hover:text-emerald-700 hover:underline cursor-pointer"
+                          >
                             {p.displayName || `${p.firstName} ${p.lastName}`}
-                          </div>
+                          </button>
                           <div className="text-[10px] text-slate-400 font-sans truncate">
                             {p.firstName} {p.lastName}
                           </div>
@@ -559,6 +566,7 @@ export default function PlayersPage() {
           playerB={compareB ?? undefined}
         />
       )}
+      <PlayerDetailsModal player={detailsPlayer} onClose={closeDetails} />
     </div>
   );
 }

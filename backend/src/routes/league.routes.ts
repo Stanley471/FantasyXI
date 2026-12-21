@@ -19,6 +19,7 @@ import {
   getLeagueFormTable,
   getH2HStandings,
   cancelLeague,
+  leaveLeague,
   streamLeagueLive,
   createLeagueInvitation,
   listLeagueInvitations,
@@ -118,6 +119,9 @@ router.get("/:id/h2h-standings", optionalAuth, getH2HStandings);
 
 // POST /api/v1/leagues/:id/cancel (Protected: creator only)
 router.post("/:id/cancel", requireAuth, authenticatedRateLimiter, mutationRateLimiter, requirePermission(Permission.LEAGUE_CANCEL_OWN), cancelLeague);
+
+// POST /api/v1/leagues/:id/leave (Protected: members; not the creator, #689)
+router.post("/:id/leave", requireAuth, authenticatedRateLimiter, mutationRateLimiter, leaveLeague);
 
 // Private league invitations (Protected: creator only)
 router.post(
