@@ -382,6 +382,38 @@ export default function LeaguesPage() {
               className={inputClass}
             />
           </div>
+          <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center gap-2 pt-1">
+            <span className="text-[11px] text-slate-400 uppercase font-semibold mr-1">Fee Range:</span>
+            {[
+              { label: "Free", min: "0", max: "0" },
+              { label: "<10 USDC", min: "0", max: "9.99" },
+              { label: "10-50 USDC", min: "10", max: "50" },
+            ].map((preset) => {
+              const isSelected =
+                filters.minEntryFee === preset.min && filters.maxEntryFee === preset.max;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setFilters((prev) => ({
+                      ...prev,
+                      minEntryFee: isSelected ? "" : preset.min,
+                      maxEntryFee: isSelected ? "" : preset.max,
+                    }));
+                    setPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                    isSelected
+                      ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
+                      : "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
           <div>
             <label className={labelClass}>Min size</label>
             <input
