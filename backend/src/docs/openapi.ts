@@ -530,6 +530,35 @@ export const openApiSpec = {
         },
       },
     },
+    "/api/v1/players/{id}/gameweek-breakdown": {
+      get: {
+        tags: ["Players"],
+        summary: "Points by scoring category for each gameweek",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "integer" }, description: "Player id." },
+        ],
+        responses: {
+          "200": { description: "Gameweek-by-gameweek points breakdown" },
+          "404": errorRef("NotFound"),
+        },
+      },
+    },
+    "/api/v1/leagues/{id}/leave": {
+      post: {
+        tags: ["Leagues"],
+        summary: "Leave an upcoming or active league",
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" }, description: "League id." },
+        ],
+        responses: {
+          "200": { description: "Left the league" },
+          "400": { description: "Not a member, or the entry fee is held in escrow" },
+          "403": { description: "The creator cannot leave" },
+          "404": errorRef("NotFound"),
+        },
+      },
+    },
     "/api/v1/teams": {
       get: {
         tags: ["Teams"],
