@@ -1902,7 +1902,13 @@ export class LeagueService {
     return this.db.$transaction(async (tx: any) => {
       const updated = await tx.league.update({
         where: { id: leagueId },
-        data: { status: targetStatus },
+        data: {
+          status: targetStatus,
+          // Cancelled draft leagues are soft-deleted: hidden, but kept for refunds and audit.
+          ...(targetStatus === LeagueStatus.CANCELLED && league.leagueFormat === LeagueFormat.DRAFT
+            ? { deletedAt: new Date() }
+            : {}),
+        },
       });
 
       // If cancelling, mark all members as REFUNDED and queue confirmed deposits for refund
@@ -2596,6 +2602,64 @@ export class LeagueService {
   }
 
   /**
+   * Leaves an upcoming or active league (issue #689). The creator cancels
+   * instead. A member whose entry fee is paid or in flight cannot leave,
+   * because the stake is held in escrow and nothing here refunds it.
+   */
+  public async leaveLeague(leagueId: string, userId: string) {
+    const league = await this.db.league.findUnique({ where: { id: leagueId } });
+    if (!league) {
+      throw new LeagueNotFoundError(leagueId);
+    }
+    if (league.creatorId === userId) {
+      throw new LeagueForbiddenError("The league creator cannot leave; cancel the league instead");
+    }
+    if (league.status !== LeagueStatus.UPCOMING && league.status !== LeagueStatus.ACTIVE) {
+      throw new LeagueValidationError(`Cannot leave a ${league.status} league`);
+    }
+
+    const member = await this.db.leagueMember.findUnique({
+      where: { leagueId_userId: { leagueId, userId } },
+    });
+    if (!member || member.status === MembershipStatus.CANCELLED) {
+      throw new LeagueValidationError("You are not a member of this league");
+    }
+
+    const fee = Number(league.entryFee);
+    const unpaid =
+      member.paymentStatus === PaymentStatus.PENDING ||
+      member.paymentStatus === PaymentStatus.PAYMENT_FAILED;
+    if (fee > 0 && (member.hasPaid || !unpaid)) {
+      throw new LeagueValidationError(
+        "Your entry fee is held in escrow for this league, so you cannot leave it"
+      );
+    }
+
+    await this.db.$transaction(async (tx: any) => {
+      if (league.status === LeagueStatus.UPCOMING) {
+        // Nothing has started: free the slot so the manager can rejoin later.
+        await tx.leagueMember.delete({ where: { id: member.id } });
+        const remaining = Math.max(0, league.currentMembers - 1);
+        await tx.league.update({
+          where: { id: leagueId },
+          data: {
+            currentMembers: remaining,
+            prizePool: PrizeService.calculatePrizeDistribution(remaining, fee).prizePool,
+          },
+        });
+      } else {
+        // Fixtures and scores refer to the member, so keep the row.
+        await tx.leagueMember.update({
+          where: { id: member.id },
+          data: { status: MembershipStatus.CANCELLED },
+        });
+      }
+    });
+
+    return { leagueId, left: true };
+  }
+
+  /**
   * Retrieves a single league with gameweeks and creator info.
    * Retrieves a single league with members, gameweeks, and creator info.
    * The invite code of a private league is only revealed to its creator.
@@ -2613,6 +2677,16 @@ export class LeagueService {
 
     if (!league) {
       throw new LeagueNotFoundError(leagueId);
+    }
+
+    // A soft-deleted league stays visible to the people who were in it.
+    if (league.deletedAt && league.creatorId !== viewer?.id) {
+      const membership = viewer?.id
+        ? await this.db.leagueMember.findUnique({
+            where: { leagueId_userId: { leagueId, userId: viewer.id } },
+          })
+        : null;
+      if (!membership) throw new LeagueNotFoundError(leagueId);
     }
 
     const prizeDistribution = PrizeService.calculatePrizeDistribution(
@@ -2845,6 +2919,9 @@ export class LeagueService {
       // Column-to-column comparison: currentMembers < maxMembers
       and.push({ currentMembers: { lt: this.db.league.fields.maxMembers } });
     }
+
+    // Soft-deleted leagues never appear in search (issue #690)
+    and.push({ deletedAt: null });
 
     return { AND: and };
   }

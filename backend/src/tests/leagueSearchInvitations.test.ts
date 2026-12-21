@@ -67,6 +67,7 @@ function createMockDb() {
   let seq = 0;
   const addLeague = (overrides: any = {}) => {
     const league = {
+      deletedAt: null,
       id: randomUUID(),
       name: `League ${++seq}`,
       creatorId: CREATOR,

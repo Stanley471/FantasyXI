@@ -576,6 +576,8 @@ model League {
   endGameweekId   Int          @map("end_gameweek_id")
   createdAt       DateTime     @default(now()) @map("created_at")
   updatedAt       DateTime     @updatedAt @map("updated_at")
+  /// Set when a draft league is cancelled: hidden from search, data retained (issue #690)
+  deletedAt       DateTime?    @map("deleted_at")
 
   // Relations
   creator       User                @relation("LeagueCreator", fields: [creatorId], references: [id])

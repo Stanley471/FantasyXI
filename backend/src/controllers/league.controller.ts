@@ -419,6 +419,36 @@ export async function getH2HStandings(
   }
 }
 
+export async function leaveLeague(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user || !req.user.id) {
+      res.status(401).json({ success: false, message: "Authentication required to leave a league" });
+      return;
+    }
+
+    const result = await leagueService.leaveLeague(req.params.id as string, req.user.id);
+    res.json({ success: true, message: "You have left the league", data: result });
+  } catch (error) {
+    if (error instanceof LeagueNotFoundError) {
+      res.status(404).json({ success: false, message: error.message });
+      return;
+    }
+    if (error instanceof LeagueForbiddenError) {
+      res.status(403).json({ success: false, message: error.message });
+      return;
+    }
+    if (error instanceof LeagueValidationError) {
+      res.status(400).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+}
+
 export async function cancelLeague(
   req: Request,
   res: Response,
