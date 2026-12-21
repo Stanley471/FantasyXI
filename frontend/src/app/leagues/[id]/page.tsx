@@ -15,6 +15,7 @@ import {
   LeagueStatus,
 } from "@/types";
 import { StandingsTable } from "@/components/leagues/StandingsTable";
+import { LeagueDetailSkeleton } from "@/components/leagues/LeagueDetailSkeleton";
 import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
 import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
 import { LeagueChat } from "@/components/chat/LeagueChat";
@@ -371,12 +372,7 @@ export default function LeagueDetailPage({
   const isCreator = !!user && league?.creatorId === user.id;
 
   if (isLoading) {
-    return (
-      <div className="py-24 text-center text-slate-400">
-        <div className="inline-block w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mb-3" />
-        <p className="text-xs">Loading competition standings & escrow state...</p>
-      </div>
-    );
+    return <LeagueDetailSkeleton />;
   }
 
   if (!league) {
