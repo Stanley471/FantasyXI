@@ -54,6 +54,9 @@ jobs:
             npm ci
           fi
 
+      - name: Check Prisma schema formatting
+        run: npm run db:format:check
+
       - name: Generate Prisma client
         run: npx prisma generate
 

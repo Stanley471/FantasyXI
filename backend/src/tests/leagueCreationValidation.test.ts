@@ -5,7 +5,10 @@ import { createLeague } from "../controllers/league.controller.js";
 import {
   LEAGUE_NAME_MAX_LENGTH,
   LEAGUE_DESCRIPTION_MAX_LENGTH,
+  LeagueValidationError,
+  validateLeagueParticipantBounds,
 } from "../services/league/leagueService.js";
+import { validateSettings, SettingsError } from "../services/league/leagueSettingsService.js";
 import { prisma } from "../config/db.js";
 
 /**
@@ -165,5 +168,139 @@ describe("League creation input length limits", () => {
 
     assert.equal(userLookups, 1);
     assert.match(getJsonResponse().message, /not found/);
+  });
+});
+
+describe("League participant bounds validation (maxParticipants >= minParticipants)", () => {
+  afterEach(() => {
+    (prisma as any).user.findUnique = originalFindUnique;
+  });
+
+  it("rejects creation via controller with 400 when maxMembers < minMembers", async () => {
+    const { getStatusCode, getJsonResponse, getNextError } = await submit({
+      ...baseInput,
+      minMembers: 10,
+      maxMembers: 5,
+    });
+
+    assert.equal(getStatusCode(), 400);
+    assert.equal(getNextError(), null);
+    assert.match(
+      getJsonResponse().message,
+      /Maximum participants \(5\) must be greater than or equal to minimum participants \(10\)/
+    );
+    assert.equal(userLookups, 0, "must reject before touching the database");
+  });
+
+  it("rejects creation via controller with 400 when maxParticipants < minParticipants", async () => {
+    const { getStatusCode, getJsonResponse, getNextError } = await submit({
+      ...baseInput,
+      minParticipants: 8,
+      maxParticipants: 4,
+    });
+
+    assert.equal(getStatusCode(), 400);
+    assert.equal(getNextError(), null);
+    assert.match(
+      getJsonResponse().message,
+      /Maximum participants \(4\) must be greater than or equal to minimum participants \(8\)/
+    );
+    assert.equal(userLookups, 0);
+  });
+
+  it("accepts creation when maxParticipants === minParticipants", async () => {
+    const { getJsonResponse } = await submit({
+      ...baseInput,
+      minParticipants: 6,
+      maxParticipants: 6,
+    });
+
+    assert.equal(userLookups, 1, "equal min/max bounds should pass participant validation");
+    assert.match(getJsonResponse().message, /not found/);
+  });
+
+  it("accepts creation when maxParticipants > minParticipants", async () => {
+    const { getJsonResponse } = await submit({
+      ...baseInput,
+      minParticipants: 4,
+      maxParticipants: 16,
+    });
+
+    assert.equal(userLookups, 1);
+    assert.match(getJsonResponse().message, /not found/);
+  });
+
+  it("rejects non-integer, NaN, out-of-range, and conflicting participant inputs", () => {
+    assert.throws(
+      () => validateLeagueParticipantBounds({ minParticipants: 2, maxParticipants: Number.NaN }),
+      LeagueValidationError
+    );
+    assert.throws(
+      () => validateLeagueParticipantBounds({ minParticipants: Number.NaN, maxParticipants: 10 }),
+      LeagueValidationError
+    );
+    assert.throws(
+      () => validateLeagueParticipantBounds({ minParticipants: 2.5, maxParticipants: 10 }),
+      LeagueValidationError
+    );
+    assert.throws(
+      () => validateLeagueParticipantBounds({ minParticipants: 2, maxParticipants: 10.5 }),
+      LeagueValidationError
+    );
+    assert.throws(
+      () => validateLeagueParticipantBounds({ minParticipants: 1, maxParticipants: 10 }),
+      LeagueValidationError
+    );
+    assert.throws(
+      () => validateLeagueParticipantBounds({ maxMembers: 10, maxParticipants: 12 }),
+      /Conflicting values/
+    );
+    assert.throws(
+      () => validateLeagueParticipantBounds({ minMembers: 2, minParticipants: 4 }),
+      /Conflicting values/
+    );
+    assert.deepEqual(
+      validateLeagueParticipantBounds({ minParticipants: 4, maxParticipants: 12 }),
+      { minMembers: 4, maxMembers: 12 }
+    );
+  });
+
+  it("rejects settings updates that make maxMembers < minMembers", () => {
+    const league = {
+      status: "UPCOMING",
+      currentMembers: 4,
+      minMembers: 8,
+      maxMembers: 20,
+      motwPotBps: 0,
+    };
+
+    assert.throws(
+      () => validateSettings({ maxMembers: 6 }, league, false),
+      (err: unknown) =>
+        err instanceof SettingsError &&
+        /Maximum participants \(6\) must be greater than or equal to minimum participants \(8\)/.test(
+          err.message
+        )
+    );
+    assert.throws(
+      () => validateSettings({ minParticipants: 25 }, league, false),
+      (err: unknown) =>
+        err instanceof SettingsError &&
+        /Maximum participants \(20\) must be greater than or equal to minimum participants \(25\)/.test(
+          err.message
+        )
+    );
+    assert.throws(
+      () => validateSettings({ minParticipants: 12, maxParticipants: 10 }, league, false),
+      (err: unknown) =>
+        err instanceof SettingsError &&
+        /Maximum participants \(10\) must be greater than or equal to minimum participants \(12\)/.test(
+          err.message
+        )
+    );
+    assert.deepEqual(
+      validateSettings({ minParticipants: 8, maxParticipants: 8 }, league, false),
+      { minMembers: 8, maxMembers: 8 }
+    );
   });
 });

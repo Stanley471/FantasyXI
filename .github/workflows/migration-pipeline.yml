@@ -27,6 +27,11 @@ jobs:
           cd backend
           npm ci
 
+      - name: Check Prisma schema formatting
+        run: |
+          cd backend
+          npm run db:format:check
+
       - name: Generate Prisma Client
         env:
           DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/fantasyxi?schema=public"
