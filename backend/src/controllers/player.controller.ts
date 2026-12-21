@@ -18,6 +18,7 @@ import {
   type CanonicalPosition,
   type PlayerXPProjection,
 } from "../services/fpl/xpProjectionEngine.js";
+import { gameweekBreakdown } from "../services/fpl/playerPointsBreakdown.js";
 
 export async function getMarketTrends(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -573,6 +574,45 @@ export async function getOwnershipAndCaptaincyStats(
     }
 
     res.json({ success: true, data: cached });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/v1/players/:id/gameweek-breakdown
+ * Points by scoring category for every gameweek the player has stats in.
+ */
+export async function getPlayerGameweekBreakdown(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) {
+      res.status(400).json({ success: false, message: "Invalid player ID" });
+      return;
+    }
+
+    const player = await prisma.player.findUnique({
+      where: { id },
+      select: { id: true, position: true },
+    });
+    if (!player) {
+      res.status(404).json({ success: false, message: `Player with ID ${id} not found` });
+      return;
+    }
+
+    const stats = await prisma.playerGameweekStats.findMany({
+      where: { playerId: id },
+      orderBy: [{ gameweekId: "asc" }, { fixtureId: "asc" }],
+    });
+
+    res.json({
+      success: true,
+      data: { playerId: id, gameweeks: gameweekBreakdown(stats, player.position) },
+    });
   } catch (error) {
     next(error);
   }
