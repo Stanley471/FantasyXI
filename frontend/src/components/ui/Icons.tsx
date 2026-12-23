@@ -682,7 +682,6 @@ export {
   MenuIcon as IconMenu,
   KeyboardIcon as IconKeyboard,
   XIcon as IconX,
-};
   EyeIcon as IconEye,
   EyeOffIcon as IconEyeOff,
 };
