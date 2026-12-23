@@ -5,6 +5,8 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LeagueStandingsEntry, MembershipStatus } from "@/types";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { StandingsSearchBar } from "@/components/leagues/StandingsSearchBar";
+import { filterStandings } from "@/lib/standingsFilter";
 import {
   IconCheck,
   IconAlertCircle,
@@ -12,6 +14,7 @@ import {
   IconChevronDown,
   IconUsers,
   IconInfo,
+  IconSearch,
 } from "@/components/ui/Icons";
 
 const TIE_BREAK_LABELS: Record<NonNullable<LeagueStandingsEntry["tieBreak"]>, string> = {
@@ -31,6 +34,12 @@ export interface StandingsTableProps {
   rankChanges?: Record<string, number>;
   /** Makes rows clickable, e.g. to open a manager's live squad */
   onSelectEntry?: (userId: string) => void;
+  /** Shows the manager/team search bar above the table (defaults to true) */
+  showSearchBar?: boolean;
+  /** Optional controlled search query */
+  searchQuery?: string;
+  /** Optional controlled search query setter */
+  onSearchQueryChange?: (query: string) => void;
 }
 
 type SortKey = "rank" | "gameweek" | "totalPoints";
@@ -52,17 +61,35 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
   livePoints,
   rankChanges = {},
   onSelectEntry,
+  showSearchBar = true,
+  searchQuery,
+  onSearchQueryChange,
 }) => {
   const [sortConfig, setSortConfig] = useState<SortConfig | null>(null);
+  const [internalSearchQuery, setInternalSearchQuery] = useState<string>("");
+
+  const activeSearchQuery = searchQuery !== undefined ? searchQuery : internalSearchQuery;
+  const handleSearchQueryChange = (nextQuery: string) => {
+    if (onSearchQueryChange) {
+      onSearchQueryChange(nextQuery);
+    } else {
+      setInternalSearchQuery(nextQuery);
+    }
+  };
 
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
   const lastTops = useRef(new Map<string, number>());
 
+  const filteredStandings = useMemo(
+    () => filterStandings(standings, activeSearchQuery),
+    [standings, activeSearchQuery]
+  );
+
   // Sort the displayed standings without changing the original rank calculations.
   const sortedStandings = useMemo(() => {
-    if (!sortConfig) return standings;
+    if (!sortConfig) return filteredStandings;
 
-    return [...standings].sort((a, b) => {
+    return [...filteredStandings].sort((a, b) => {
       let valueA: number;
       let valueB: number;
 
@@ -90,7 +117,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
         ? valueA - valueB
         : valueB - valueA;
     });
-  }, [standings, sortConfig]);
+  }, [filteredStandings, sortConfig]);
 
   const order = sortedStandings.map((s) => s.userId).join(",");
 
@@ -210,7 +237,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
     </th>
   );
 
-  if (sortedStandings.length === 0) {
+  if (standings.length === 0) {
     return (
       <EmptyState
         icon={<IconUsers className="w-6 h-6" />}
@@ -264,6 +291,40 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
 
   return (
     <div className="w-full md:overflow-x-auto">
+      {showSearchBar && (
+        <StandingsSearchBar
+          value={activeSearchQuery}
+          onChange={handleSearchQueryChange}
+          totalCount={standings.length}
+          filteredCount={sortedStandings.length}
+        />
+      )}
+
+      {sortedStandings.length === 0 ? (
+        <div
+          data-testid="standings-no-matches"
+          className="rounded-xl border border-pitch-border bg-slate-950/40 py-10 px-4 text-center space-y-3"
+        >
+          <div className="w-10 h-10 rounded-full bg-slate-900 border border-slate-800 text-slate-400 flex items-center justify-center mx-auto">
+            <IconSearch className="w-4 h-4" aria-hidden="true" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-white">No matching managers or teams</p>
+            <p className="text-xs text-slate-400">
+              No standings entries matched &ldquo;{activeSearchQuery.trim()}&rdquo;.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleSearchQueryChange("")}
+            data-testid="standings-reset-search"
+            className="inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-emerald-400 hover:bg-slate-700 hover:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 transition-colors cursor-pointer"
+          >
+            Clear search
+          </button>
+        </div>
+      ) : (
+      <>
       <table className="hidden md:table w-full text-left border-collapse text-xs">
         <thead>
           <tr className="border-b border-pitch-border text-slate-400 uppercase font-semibold text-[11px] bg-slate-950/50">
@@ -548,6 +609,8 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
           );
         })}
       </ul>
+      </>
+      )}
     </div>
   );
 };

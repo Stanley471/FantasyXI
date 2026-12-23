@@ -16,6 +16,7 @@ import {
   StellarNetworkBanner,
   useStellarNetworkStatus,
 } from "@/components/stellar/StellarNetworkStatus";
+import { StellarEnvironmentBadge } from "@/components/stellar/StellarEnvironmentBadge";
 import { WalletAddressCopyButton } from "@/components/stellar/WalletAddressCopyButton";
 import { FantasyXILogo } from "@/components/ui/FantasyXILogo";
 import { IconSearch, IconBell, IconSun, IconWallet, IconMenu } from "@/components/ui/Icons";
@@ -99,6 +100,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           {/* Top Right Quick Actions & Connect Wallet */}
           <div className="flex items-center gap-3">
             <LocaleSwitcher />
+            <StellarEnvironmentBadge />
             <StellarNetworkBadge snapshot={networkStatus} />
 
             {/* Notification Bell */}
