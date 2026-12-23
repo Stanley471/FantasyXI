@@ -15,13 +15,32 @@ export interface PitchProps {
   }>;
   selectedPlayerId?: number | null;
   onPlayerClick?: (player: Player | null, position: Position, slotIndex: number) => void;
+  onSetCaptain?: (playerId: number) => void;
+  onSetViceCaptain?: (playerId: number) => void;
 }
 
 export const Pitch: React.FC<PitchProps> = ({
   starters,
   selectedPlayerId,
   onPlayerClick,
+  onSetCaptain,
+  onSetViceCaptain,
 }) => {
+  const [contextMenu, setContextMenu] = React.useState<{
+    playerId: number;
+    playerName: string;
+    isCaptain?: boolean;
+    isViceCaptain?: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [contextMenu]);
   // Group starters by position
   const gkpStarters = starters.filter(
     (s) => s.player?.position === Position.GKP
@@ -80,16 +99,31 @@ export const Pitch: React.FC<PitchProps> = ({
           {gkpSlots.map((item, idx) => {
             const isSelected = !!item?.player && item.player.id === selectedPlayerId;
             return (
-              <PlayerCard
+              <div
                 key={`gkp-${idx}`}
-                player={item?.player}
-                positionSlot={Position.GKP}
-                isStarter={true}
-                isCaptain={item?.isCaptain}
-                isViceCaptain={item?.isViceCaptain}
-                isSelectedForSwap={isSelected}
-                onClick={() => onPlayerClick?.(item?.player || null, Position.GKP, idx)}
-              />
+                onContextMenu={(e) => {
+                  if (!item?.player || (!onSetCaptain && !onSetViceCaptain)) return;
+                  e.preventDefault();
+                  setContextMenu({
+                    playerId: item.player.id,
+                    playerName: item.player.name,
+                    isCaptain: item.isCaptain,
+                    isViceCaptain: item.isViceCaptain,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
+              >
+                <PlayerCard
+                  player={item?.player}
+                  positionSlot={Position.GKP}
+                  isStarter={true}
+                  isCaptain={item?.isCaptain}
+                  isViceCaptain={item?.isViceCaptain}
+                  isSelectedForSwap={isSelected}
+                  onClick={() => onPlayerClick?.(item?.player || null, Position.GKP, idx)}
+                />
+              </div>
             );
           })}
         </div>
@@ -151,6 +185,48 @@ export const Pitch: React.FC<PitchProps> = ({
           })}
         </div>
       </div>
+
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label={`Quick-swap actions for ${contextMenu.playerName}`}
+          className="fixed z-50 min-w-[180px] rounded-lg border border-slate-700 bg-slate-900 p-1.5 shadow-xl text-xs text-slate-100"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-2 py-1 text-[11px] font-semibold text-slate-400 border-b border-slate-800 mb-1 truncate">
+            {contextMenu.playerName}
+          </div>
+          {onSetCaptain && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={contextMenu.isCaptain}
+              className="w-full text-left px-2 py-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={() => {
+                onSetCaptain(contextMenu.playerId);
+                setContextMenu(null);
+              }}
+            >
+              Set as Captain (C)
+            </button>
+          )}
+          {onSetViceCaptain && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={contextMenu.isViceCaptain}
+              className="w-full text-left px-2 py-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={() => {
+                onSetViceCaptain(contextMenu.playerId);
+                setContextMenu(null);
+              }}
+            >
+              Set as Vice-Captain (VC)
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };
