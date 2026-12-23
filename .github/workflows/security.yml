@@ -1,0 +1,62 @@
+name: Security Scan
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    # Run weekly on Monday at 06:00 UTC
+    - cron: '0 6 * * 1'
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  codeql:
+    name: CodeQL Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+
+  dependency-audit:
+    name: Dependency Vulnerability & License Audit Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Backend Dependencies for License Audit
+        working-directory: backend
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Audit Backend Vulnerabilities & Licenses
+        run: node scripts/audit-dependencies.mjs --dir backend --max-severity critical
+
+      - name: Install Frontend Dependencies for License Audit
+        working-directory: frontend
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Audit Frontend Vulnerabilities & Licenses
+        run: node scripts/audit-dependencies.mjs --dir frontend --max-severity critical

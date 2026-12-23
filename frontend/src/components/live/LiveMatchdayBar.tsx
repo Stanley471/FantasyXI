@@ -25,6 +25,7 @@ function eventLabels(e: LivePlayerEvent): Array<{ label: string; className: stri
   if (e.redCards) labels.push({ label: "Red", className: "text-rose-400" });
   if (e.saves) labels.push({ label: `${e.saves} saves`, className: "text-slate-300" });
   if (e.bonus) labels.push({ label: `+${e.bonus} bonus`, className: "text-violet-300" });
+  if (e.provisionalBonus) labels.push({ label: `+${e.provisionalBonus} projected`, className: "text-fuchsia-300" });
   return labels;
 }
 
@@ -93,7 +94,7 @@ export const LiveMatchdayBar: React.FC<LiveMatchdayBarProps> = ({
             return (
               <div
                 key={e.playerId}
-                className={`flex-shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
+                className={`flex-shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
                   fresh
                     ? "border-emerald-400/60 bg-emerald-500/10 animate-pulse"
                     : "border-slate-800 bg-slate-950/60"

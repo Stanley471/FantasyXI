@@ -1,26 +1,25 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import { Position, SquadPlayer, Player } from "@/types";
 import { PlayerCard } from "./PlayerCard";
 
-export interface BenchProps {
-  benchPlayers: Array<{
-    id?: number | string;
-    player?: Player | null;
-    isCaptain?: boolean;
-    isViceCaptain?: boolean;
-    positionOrder?: number;
-  }>;
-  selectedPlayerId?: number | null;
-  onPlayerClick?: (player: Player | null, index: number) => void;
+import { useTeamStore } from "@/store/teamStore";
+import { useFlipAnimation } from "@/lib/flipAnimation";
+
+interface BenchProps {
+  isLoading?: boolean;
 }
 
-export const Bench: React.FC<BenchProps> = ({
-  benchPlayers,
-  selectedPlayerId,
-  onPlayerClick,
-}) => {
+export const Bench: React.FC<BenchProps> = ({ isLoading = false }) => {
+  // See Pitch.tsx: derive with useMemo, not inside the selector, to avoid an
+  // infinite re-render loop from useSyncExternalStore reference-equality checks.
+  // Derived with useMemo: a selector returning a new array loops forever in zustand
+  const players = useTeamStore((state) => state.players);
+  const benchPlayers = useMemo(
+    () => players.filter((p) => !p.isStarter).sort((a, b) => a.positionOrder - b.positionOrder),
+    [players]
+  );
   // Ensure exactly 4 slots (1 GK, 3 Outfield)
   const defaultSlots: Position[] = [
     Position.GKP,
@@ -29,8 +28,11 @@ export const Bench: React.FC<BenchProps> = ({
     Position.FWD,
   ];
 
+  // FLIP re-ordering animation (#462), as on the pitch.
+  const benchRef = useFlipAnimation(benchPlayers);
+
   return (
-    <div className="w-full bg-slate-950/90 border border-pitch-border rounded-xl p-4 sm:p-5 shadow-inner">
+    <div ref={benchRef} className="w-full bg-slate-950/90 border border-pitch-border rounded-xl p-4 sm:p-5 shadow-inner" data-testid="bench">
       <div className="flex items-center justify-between mb-3 px-1">
         <div className="flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-amber-400" />
@@ -47,19 +49,16 @@ export const Bench: React.FC<BenchProps> = ({
         {[0, 1, 2, 3].map((idx) => {
           const item = benchPlayers[idx];
           const slotPos = item?.player?.position || defaultSlots[idx];
-          const isSelected = !!item?.player && item.player.id === selectedPlayerId;
-
           return (
             <PlayerCard
               key={idx}
-              player={item?.player}
+              player={isLoading ? null : item?.player}
               positionSlot={slotPos}
               isStarter={false}
               isCaptain={item?.isCaptain}
               isViceCaptain={item?.isViceCaptain}
               benchIndex={idx}
-              isSelectedForSwap={isSelected}
-              onClick={() => onPlayerClick?.(item?.player || null, idx)}
+              isLoading={isLoading}
             />
           );
         })}

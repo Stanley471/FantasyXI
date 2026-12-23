@@ -46,9 +46,60 @@ export interface ValidatedSquadResult {
   viceCaptainId: number;
 }
 
+export const MIN_SQUAD_NAME_LENGTH = 3;
+
+export interface SquadBudgetSummary {
+  totalCost: number;
+  remainingBudget: number;
+  isOverBudget: boolean;
+}
+
+/** Calculates a squad's rounded cost and remaining budget in £m. */
+export function calculateSquadBudget(
+  players: ReadonlyArray<Pick<PlayerForValidation, "price">>,
+  maxBudget: number = SQUAD_RULES.STARTING_BUDGET
+): SquadBudgetSummary {
+  const totalCost = Math.round(players.reduce((sum, player) => sum + Number(player.price), 0) * 10) / 10;
+  const remainingBudget = Math.round((maxBudget - totalCost) * 10) / 10;
+  return { totalCost, remainingBudget, isOverBudget: totalCost > maxBudget };
+}
+export const MAX_SQUAD_NAME_LENGTH = 30;
+
 export class SquadValidator {
   /**
+   * Normalizes a squad name: whitespace control characters become spaces,
+   * other control/format characters (null bytes, backspaces, zero-width
+   * marks) are stripped, runs of whitespace collapse to one space and the
+   * result is trimmed.
+   *
+   * @param name - Untrusted squad name input.
+   * @returns The normalized squad name.
+   * @throws {SquadValidationError} When the normalized name is outside the allowed length.
+   */
+  public static sanitizeSquadName(name: unknown): string {
+    const sanitized = (typeof name === "string" ? name : "")
+      .replace(/[\p{Cc}\p{Cf}]/gu, (char) => (/\s/.test(char) ? " " : ""))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (sanitized.length < MIN_SQUAD_NAME_LENGTH) {
+      throw new SquadValidationError(
+        `Squad name must be at least ${MIN_SQUAD_NAME_LENGTH} characters`
+      );
+    }
+    if (sanitized.length > MAX_SQUAD_NAME_LENGTH) {
+      throw new SquadValidationError(
+        `Squad name must not exceed ${MAX_SQUAD_NAME_LENGTH} characters`
+      );
+    }
+    return sanitized;
+  }
+
+  /**
    * Enforces that current timestamp has not passed the gameweek deadline.
+   *
+   * @param deadline - The gameweek lock time.
+   * @param now - Time to compare with the deadline; defaults to the current time.
+   * @throws {SquadLockedError} When the deadline has been reached or passed.
    */
   public static validateDeadline(deadline: Date, now: Date = new Date()): void {
     if (now.getTime() >= deadline.getTime()) {
@@ -58,6 +109,12 @@ export class SquadValidator {
 
   /**
    * Validates all core squad domain rules against player data.
+   *
+   * @param selections - The requested player selections and roles.
+   * @param players - Player records used to validate each selection.
+   * @param maxBudget - Maximum permitted squad cost.
+   * @returns A normalized summary of the valid squad.
+   * @throws {SquadValidationError} When one or more squad rules fail.
    */
   public static validateSquad(
     selections: SquadPlayerSelection[],
@@ -145,20 +202,19 @@ export class SquadValidator {
       [Position.FWD]: 0,
     };
 
-    let totalCost = 0.0;
     const teamCounts = new Map<number, number>();
 
     for (const sel of selections) {
       const p = playerMap.get(sel.playerId)!;
       positionCounts[p.position]++;
-      totalCost += Number(p.price);
-
       const currentTeamCount = teamCounts.get(p.teamId) || 0;
       teamCounts.set(p.teamId, currentTeamCount + 1);
     }
 
-    // Round totalCost to 1 decimal place to avoid floating point imprecision
-    totalCost = Math.round(totalCost * 10) / 10;
+    const { totalCost } = calculateSquadBudget(
+      selections.map((selection) => playerMap.get(selection.playerId)!),
+      maxBudget
+    );
 
     // Check squad position quotas
     if (positionCounts[Position.GKP] !== SQUAD_RULES.POSITION_COUNTS.GKP) {

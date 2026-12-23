@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useState, useEffect, use } from "react";
+import React, { useState, useEffect, useCallback, use, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { api, ApiError } from "@/lib/api";
+import { loadLeagueStandingsCache, saveLeagueStandingsCache } from "@/lib/indexedDbCache";
+import { isOfflineError } from "@/lib/offlineStore";
 import {
   League,
   LeagueStandingsEntry,
@@ -13,22 +15,36 @@ import {
   LeagueStatus,
 } from "@/types";
 import { StandingsTable } from "@/components/leagues/StandingsTable";
+import { LeagueDetailSkeleton } from "@/components/leagues/LeagueDetailSkeleton";
+import { HistoricalStandingsScrubber, type CompletedGameweek } from "@/components/leagues/HistoricalStandingsScrubber";
+import { StandingsExportMenu } from "@/components/leagues/StandingsExportMenu";
+import { LeagueChat } from "@/components/chat/LeagueChat";
+import { ActivityFeed } from "@/components/league/ActivityFeed";
+import { CommissionerPanel } from "@/components/league/CommissionerPanel";
+import { DisputeReview } from "@/components/league/DisputeReview";
 import { PrizeCalculator } from "@/components/leagues/PrizeCalculator";
 import { PaymentModal } from "@/components/leagues/PaymentModal";
+import { LeaveLeagueModal } from "@/components/leagues/LeaveLeagueModal";
+import { YieldEstimator } from "@/components/escrow/YieldEstimator";
+import { EscrowAuditTrail } from "@/components/escrow/EscrowAuditTrail";
+import { Sep24Modal } from "@/components/stellar/Sep24Modal";
+import { InvitationManager } from "@/components/leagues/InvitationManager";
+import { CopyButton } from "@/components/ui/CopyButton";
+import { getOnChainLeague, OnChainLeagueState } from "@/lib/stellar/sorobanAudit";
 import { LiveMatchdayBar } from "@/components/live/LiveMatchdayBar";
 import { LiveSquadModal } from "@/components/live/LiveSquadModal";
 import { useLiveLeague } from "@/components/live/useLiveLeague";
 import { LeagueStatusBadge, Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { useToast } from "@/context/ToastContext";
 import {
   IconTrophy,
-  IconUsers,
-  IconCopy,
   IconCheck,
   IconAlertCircle,
   IconChevronLeft,
   IconShield,
-  IconPlus,
+  IconArrowRightLeft,
 } from "@/components/ui/Icons";
 
 export default function LeagueDetailPage({
@@ -41,18 +57,43 @@ export default function LeagueDetailPage({
 
   const router = useRouter();
   const { user, isAuthenticated } = useAuth();
+  const { toast } = useToast();
 
   const [league, setLeague] = useState<League | null>(null);
   const [standings, setStandings] = useState<LeagueStandingsEntry[]>([]);
+  const [completedGameweeks, setCompletedGameweeks] = useState<CompletedGameweek[]>([]);
+  const [selectedGameweekId, setSelectedGameweekId] = useState<number | null>(null);
+  const [historicalStandings, setHistoricalStandings] = useState<LeagueStandingsEntry[]>([]);
+  const [historicalLoading, setHistoricalLoading] = useState(false);
+  const [historicalError, setHistoricalError] = useState<string | null>(null);
+  const historicalCache = useRef(new Map<number, LeagueStandingsEntry[]>());
   const [userSquads, setUserSquads] = useState<Squad[]>([]);
   const [selectedSquadId, setSelectedSquadId] = useState<string>("");
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isJoining, setIsJoining] = useState<boolean>(false);
+  const [showLeaveModal, setShowLeaveModal] = useState<boolean>(false);
+  const [isLeaving, setIsLeaving] = useState<boolean>(false);
+  const closeLeaveModal = useCallback(() => setShowLeaveModal(false), []);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
+  const [showSep24Modal, setShowSep24Modal] = useState<boolean>(false);
   const [liveSquadUserId, setLiveSquadUserId] = useState<string | null>(null);
+  const [onChainLeague, setOnChainLeague] = useState<OnChainLeagueState | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [depositEvidence, setDepositEvidence] = useState<{
+    txHash: string;
+    ledgerSeq?: number;
+  } | null>(null);
+
+  const escrowContractId =
+    process.env.NEXT_PUBLIC_STELLAR_ESCROW_CONTRACT_ID ||
+    "CB4KIK42P32SZHKG4JBDCJUV4A4KGCDN6RHOOTIFSBGZHS2IF653VOEA";
+  const usdcAssetContract =
+    process.env.NEXT_PUBLIC_STELLAR_USDC_TOKEN_CONTRACT_ID ||
+    process.env.NEXT_PUBLIC_STELLAR_USDC_ISSUER ||
+    "";
+  const stellarExpertBase = "https://stellar.expert/explorer/testnet";
 
   // Live matchday feed (SSE) while the competition is running
   const { snapshot, rankChanges, freshEventKeys, connection } = useLiveLeague(
@@ -60,8 +101,17 @@ export default function LeagueDetailPage({
     league?.status === LeagueStatus.ACTIVE
   );
 
-  // Load league data, standings, and user squads
-  const loadLeagueData = async () => {
+  // Load league data, standings (with IndexedDB offline-first cache), and user squads
+  const loadLeagueData = useCallback(async () => {
+    const cachedStandings = await loadLeagueStandingsCache(leagueId);
+    if (cachedStandings?.data) {
+      setStandings(cachedStandings.data.standings);
+      if (cachedStandings.data.completedGameweeks) {
+        setCompletedGameweeks(cachedStandings.data.completedGameweeks);
+        setSelectedGameweekId((prev) => prev ?? cachedStandings.data.completedGameweeks?.at(-1)?.id ?? null);
+      }
+    }
+
     try {
       // 1. Fetch league details
       const lgRes = await api.get<{ success: boolean; data: League }>(
@@ -74,10 +124,21 @@ export default function LeagueDetailPage({
       // 2. Fetch standings
       const stdRes = await api.get<{
         success: boolean;
-        data: LeagueStandingsEntry[] | { standings: LeagueStandingsEntry[] };
+        data: LeagueStandingsEntry[] | { standings: LeagueStandingsEntry[]; completedGameweeks?: CompletedGameweek[] };
       }>(`/api/v1/leagues/${leagueId}/standings`);
       if (stdRes?.data) {
-        setStandings(Array.isArray(stdRes.data) ? stdRes.data : stdRes.data.standings);
+        const data = Array.isArray(stdRes.data) ? stdRes.data : stdRes.data;
+        const nextStandings = Array.isArray(data) ? data : data.standings;
+        const nextCompleted = !Array.isArray(data) ? data.completedGameweeks : undefined;
+        setStandings(nextStandings);
+        if (nextCompleted) {
+          setCompletedGameweeks(nextCompleted);
+          setSelectedGameweekId(nextCompleted.at(-1)?.id ?? null);
+        }
+        void saveLeagueStandingsCache(leagueId, {
+          standings: nextStandings,
+          completedGameweeks: nextCompleted,
+        });
       }
 
       // 3. Fetch user's squads if logged in
@@ -100,21 +161,132 @@ export default function LeagueDetailPage({
     } finally {
       setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadLeagueData();
   }, [leagueId, isAuthenticated]);
 
-  const copyInviteCode = () => {
-    if (league?.inviteCode) {
-      navigator.clipboard.writeText(league.inviteCode);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
+  useEffect(() => {
+    let cancelled = false;
+
+    async function init() {
+      try {
+        const lgRes = await api.get<{ success: boolean; data: League }>(
+          `/api/v1/leagues/${leagueId}`
+        );
+        if (!cancelled && lgRes?.data) {
+          setLeague(lgRes.data);
+        }
+
+        const stdRes = await api.get<{
+          success: boolean;
+          data: LeagueStandingsEntry[] | { standings: LeagueStandingsEntry[]; completedGameweeks?: CompletedGameweek[] };
+        }>(`/api/v1/leagues/${leagueId}/standings`);
+        if (!cancelled && stdRes?.data) {
+          const data = stdRes.data;
+          setStandings(Array.isArray(data) ? data : data.standings);
+          if (!Array.isArray(data) && data.completedGameweeks) {
+            setCompletedGameweeks(data.completedGameweeks);
+            setSelectedGameweekId(data.completedGameweeks.at(-1)?.id ?? null);
+          }
+        }
+
+        if (isAuthenticated) {
+          const squadRes = await api.get<{ success: boolean; data: Squad[] }>(
+            "/api/v1/squads/me"
+          );
+          if (!cancelled && squadRes?.data && squadRes.data.length > 0) {
+            setUserSquads(squadRes.data);
+            setSelectedSquadId(squadRes.data[0].id);
+          }
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          if (err instanceof ApiError) {
+            setErrorMessage(err.message || "Failed to load league details.");
+          } else {
+            setErrorMessage("Could not load competition data.");
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    init();
+    return () => {
+      cancelled = true;
+    };
+  }, [leagueId, isAuthenticated]);
+
+  useEffect(() => {
+    if (selectedGameweekId === null) return;
+    const cached = historicalCache.current.get(selectedGameweekId);
+    if (cached) {
+      setHistoricalStandings(cached);
+      setHistoricalLoading(false);
+      setHistoricalError(null);
+      return;
+    }
+    let cancelled = false;
+    setHistoricalLoading(true);
+    setHistoricalError(null);
+    setHistoricalStandings([]);
+    api.get<{ success: boolean; data: { standings: LeagueStandingsEntry[] } }>(
+      `/api/v1/leagues/${leagueId}/standings?gameweekId=${selectedGameweekId}`
+    ).then((response) => {
+      if (!cancelled && response?.data) {
+        historicalCache.current.set(selectedGameweekId, response.data.standings);
+        setHistoricalStandings(response.data.standings);
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        console.error("Failed to load historical standings:", error);
+        setHistoricalError("Could not load standings for this gameweek. Move the slider to try another week.");
+      }
+    }).finally(() => {
+      if (!cancelled) setHistoricalLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [leagueId, selectedGameweekId]);
+
+  useEffect(() => {
+    if (!league || league.entryFee <= 0) return;
+
+    let cancelled = false;
+    getOnChainLeague(leagueId, { contractId: escrowContractId })
+      .then((state) => {
+        if (!cancelled) setOnChainLeague(state);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setOnChainLeague(null);
+          setAuditError(error instanceof Error ? error.message : "RPC unavailable");
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [league, leagueId, escrowContractId]);
+
+  // Join league
+  const handleLeaveLeague = async () => {
+    setIsLeaving(true);
+    setErrorMessage(null);
+    try {
+      await api.post(`/api/v1/leagues/${leagueId}/leave`);
+      toast.success(`You left ${league?.name || "the league"}.`);
+      router.push("/leagues");
+    } catch (err: unknown) {
+      const msg = err instanceof ApiError ? err.message : "Could not leave the league.";
+      setErrorMessage(msg);
+      toast.error(msg);
+    } finally {
+      setIsLeaving(false);
+      setShowLeaveModal(false);
     }
   };
 
-  // Join league
   const handleJoinLeague = async () => {
     if (!isAuthenticated) {
       router.push(`/login?returnTo=/leagues/${leagueId}`);
@@ -122,7 +294,9 @@ export default function LeagueDetailPage({
     }
 
     if (!selectedSquadId) {
-      setErrorMessage("Please select a squad to enter this league.");
+      const msg = "Please select a squad to enter this league.";
+      setErrorMessage(msg);
+      toast.warning(msg);
       return;
     }
 
@@ -134,6 +308,8 @@ export default function LeagueDetailPage({
         squadId: selectedSquadId,
       });
 
+      toast.success(`Successfully joined ${league?.name || "league"}!`);
+
       // Reload standings
       await loadLeagueData();
 
@@ -142,13 +318,14 @@ export default function LeagueDetailPage({
         setShowPaymentModal(true);
       }
     } catch (err: unknown) {
-      if (err instanceof ApiError) {
-        setErrorMessage(err.message || "Failed to join league.");
-      } else if (err instanceof Error) {
-        setErrorMessage(err.message);
-      } else {
-        setErrorMessage("An unexpected error occurred.");
-      }
+      const msg =
+        err instanceof ApiError
+          ? err.message || "Failed to join league."
+          : err instanceof Error
+            ? err.message
+            : "An unexpected error occurred.";
+      setErrorMessage(msg);
+      toast.error(msg);
     } finally {
       setIsJoining(false);
     }
@@ -180,18 +357,22 @@ export default function LeagueDetailPage({
       : undefined;
   const liveSquadEntry = liveStandings.find((s) => s.userId === liveSquadUserId);
 
+  // Export reflects exactly whichever standings view is currently on screen:
+  // the historical scrubber when active, otherwise the live/current table.
+  const isViewingHistoricalStandings = completedGameweeks.length > 0 && selectedGameweekId !== null;
+  const exportStandings = isViewingHistoricalStandings ? historicalStandings : displayStandings;
+  const exportGameweekLabel = isViewingHistoricalStandings
+    ? completedGameweeks.find((gw) => gw.id === selectedGameweekId)?.name ?? null
+    : snapshot?.gameweek?.name ?? null;
+
   // Check if current user is already a member
   const myEntry = user ? standings.find((s) => s.userId === user.id) : null;
   const isMember = !!myEntry;
   const hasPaid = myEntry?.membershipStatus === MembershipStatus.ACTIVE || league?.entryFee === 0;
+  const isCreator = !!user && league?.creatorId === user.id;
 
   if (isLoading) {
-    return (
-      <div className="py-24 text-center text-slate-400">
-        <div className="inline-block w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mb-3" />
-        <p className="text-xs">Loading competition standings & escrow state...</p>
-      </div>
-    );
+    return <LeagueDetailSkeleton />;
   }
 
   if (!league) {
@@ -213,6 +394,19 @@ export default function LeagueDetailPage({
     );
   }
 
+  const escrowTermDays = 90;
+  const escrowPrincipal = Math.max(
+    league.entryFee * Math.max(league.currentMembers, 1),
+    1
+  );
+  const createdAtTimestamp = new Date(league.createdAt).getTime();
+  const escrowElapsedDays = Number.isFinite(createdAtTimestamp)
+    ? Math.min(
+        escrowTermDays,
+        Math.max(0, Math.floor((Date.now() - createdAtTimestamp) / 86_400_000))
+      )
+    : 0;
+
   return (
     <div className="space-y-6 pb-12">
       {/* Top back navigation */}
@@ -222,7 +416,7 @@ export default function LeagueDetailPage({
           className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-emerald-400 font-semibold transition-colors"
         >
           <IconChevronLeft className="w-4 h-4" />
-          <span>Back to All Leagues</span>
+          <span>Back to Leagues</span>
         </Link>
       </div>
 
@@ -232,6 +426,12 @@ export default function LeagueDetailPage({
           <div>
             <div className="flex items-center gap-2 mb-1.5">
               <LeagueStatusBadge status={league.status} />
+              {league.isPrivate && (
+                <span className="inline-flex items-center gap-1 text-xs text-slate-400">
+                  <IconShield className="w-3 h-3" />
+                  <span>Private</span>
+                </span>
+              )}
               <span className="text-xs font-mono text-slate-400">
                 GW {league.startGameweekId} &rarr; GW {league.endGameweekId}
               </span>
@@ -244,25 +444,18 @@ export default function LeagueDetailPage({
             </p>
           </div>
 
-          {/* Invite Code Widget */}
-          <div className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 self-start md:self-auto">
-            <div>
-              <div className="text-[10px] uppercase font-semibold text-slate-500">Invite Code</div>
-              <div className="font-mono font-bold text-white tracking-widest text-sm">
-                {league.inviteCode}
+          {/* Invite Code Widget (private league codes are only returned to the creator) */}
+          {league.inviteCode && (
+            <div className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 self-start md:self-auto">
+              <div>
+                <div className="text-[10px] uppercase font-semibold text-slate-500">Invite Code</div>
+                <div className="font-mono font-bold text-white tracking-widest text-sm">
+                  {league.inviteCode}
+                </div>
               </div>
+              <CopyButton value={league.inviteCode} ariaLabel="Copy invite code" />
             </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={copyInviteCode}
-              className="text-xs"
-              title="Copy Invite Code"
-            >
-              {copiedCode ? <IconCheck className="w-3.5 h-3.5 text-emerald-400" /> : <IconCopy className="w-3.5 h-3.5" />}
-            </Button>
-          </div>
+          )}
         </div>
 
         {/* 4 Stats Grid */}
@@ -297,6 +490,22 @@ export default function LeagueDetailPage({
           </div>
         </div>
 
+        {league.isPrivate &&
+          (league.squadBudget != null || league.maxPlayersPerClub != null) && (
+            <div className="flex flex-wrap gap-2 pt-3 text-[11px] text-slate-400">
+              {league.squadBudget != null && (
+                <span className="px-2.5 py-1 rounded-md bg-slate-950/60 border border-slate-800">
+                  Squad budget: £{Number(league.squadBudget).toFixed(1)}m
+                </span>
+              )}
+              {league.maxPlayersPerClub != null && (
+                <span className="px-2.5 py-1 rounded-md bg-slate-950/60 border border-slate-800">
+                  Max per club: {league.maxPlayersPerClub}
+                </span>
+              )}
+            </div>
+          )}
+
         {/* User Status / Action Bar */}
         <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -319,6 +528,10 @@ export default function LeagueDetailPage({
                   </Badge>
                 )}
               </div>
+            ) : league.isPrivate ? (
+              <span className="text-xs text-slate-400">
+                This is a private league. Ask the creator for an invitation link to join.
+              </span>
             ) : (
               <div className="flex items-center gap-3">
                 <span className="text-xs font-semibold text-slate-300">Enter with Squad:</span>
@@ -344,6 +557,32 @@ export default function LeagueDetailPage({
           </div>
 
           <div className="flex items-center gap-2">
+            {isMember &&
+              !isCreator &&
+              myEntry?.membershipStatus !== MembershipStatus.CANCELLED &&
+              (league.status === LeagueStatus.UPCOMING || league.status === LeagueStatus.ACTIVE) && (
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="md"
+                  onClick={() => setShowLeaveModal(true)}
+                  className="uppercase font-bold tracking-wide text-xs"
+                >
+                  Leave
+                </Button>
+              )}
+            {isAuthenticated && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={() => setShowSep24Modal(true)}
+                className="uppercase font-bold tracking-wide text-xs"
+              >
+                <IconArrowRightLeft className="h-3.5 w-3.5" />
+                Fiat USDC
+              </Button>
+            )}
             {!isAuthenticated ? (
               <Link href={`/login?returnTo=/leagues/${leagueId}`}>
                 <Button variant="primary" size="md" className="uppercase font-bold tracking-wide text-xs">
@@ -360,7 +599,7 @@ export default function LeagueDetailPage({
               >
                 Pay {league.entryFee} USDC Entry Fee
               </Button>
-            ) : !isMember ? (
+            ) : !isMember && !league.isPrivate ? (
               <Button
                 type="button"
                 variant="primary"
@@ -376,6 +615,17 @@ export default function LeagueDetailPage({
           </div>
         </div>
       </div>
+
+      <LeaveLeagueModal
+        isOpen={showLeaveModal}
+        leagueName={league.name}
+        isActive={league.status === LeagueStatus.ACTIVE}
+        entryFee={Number(league.entryFee)}
+        hasPaid={myEntry?.membershipStatus === MembershipStatus.ACTIVE}
+        isLeaving={isLeaving}
+        onConfirm={handleLeaveLeague}
+        onCancel={closeLeaveModal}
+      />
 
       {errorMessage && (
         <div className="p-3.5 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2.5 animate-shake">
@@ -411,26 +661,145 @@ export default function LeagueDetailPage({
                 </p>
               </div>
 
-              <div className="text-xs font-mono text-slate-400">
-                {standings.length} Teams
+              <div className="flex items-center gap-3">
+                <div className="text-xs font-mono text-slate-400">
+                  {standings.length} Teams
+                </div>
+                <StandingsExportMenu
+                  standings={exportStandings}
+                  leagueName={league.name}
+                  gameweekLabel={exportGameweekLabel}
+                  livePoints={isViewingHistoricalStandings ? undefined : livePoints}
+                />
               </div>
             </div>
 
-            <StandingsTable
-              standings={displayStandings}
-              entryFee={league.entryFee}
-              prizePool={league.prizePool}
-              currentUserId={user?.id}
-              livePoints={livePoints}
-              rankChanges={rankChanges}
-              onSelectEntry={livePoints ? setLiveSquadUserId : undefined}
-            />
+            <ErrorBoundary
+              name="LeagueStandings"
+              fallbackTitle="Standings table encountered an error"
+              onReset={loadLeagueData}
+              resetKeys={[leagueId, selectedGameweekId]}
+            >
+              {completedGameweeks.length > 0 && selectedGameweekId !== null ? (
+                <HistoricalStandingsScrubber
+                  gameweeks={completedGameweeks}
+                  selectedGameweekId={selectedGameweekId}
+                  standings={historicalStandings}
+                  loading={historicalLoading}
+                  error={historicalError}
+                  onSelectGameweek={setSelectedGameweekId}
+                  entryFee={league.entryFee}
+                  prizePool={league.prizePool}
+                  currentUserId={user?.id}
+                />
+              ) : (
+                <StandingsTable
+                  standings={displayStandings}
+                  entryFee={league.entryFee}
+                  prizePool={league.prizePool}
+                  currentUserId={user?.id}
+                  livePoints={livePoints}
+                  rankChanges={rankChanges}
+                  onSelectEntry={livePoints ? setLiveSquadUserId : undefined}
+                />
+              )}
+            </ErrorBoundary>
           </div>
+
+          {user && (isMember || isCreator) && <ActivityFeed leagueId={league.id} />}
+
+          <ErrorBoundary
+            name="LeagueFormTable"
+            fallbackTitle="Form table encountered an error"
+            resetKeys={[leagueId]}
+          >
+            <MiniLeagueFormTable leagueId={league.id} currentUserId={user?.id} />
+          </ErrorBoundary>
+
+          {user && (isMember || isCreator) && (
+            <ErrorBoundary
+              name="LeagueChat"
+              fallbackTitle="League chat temporarily unavailable"
+              resetKeys={[league.id]}
+            >
+              <LeagueChat leagueId={league.id} isCommissioner={isCreator} currentUser={{ id: user.id, username: user.username }} />
+            </ErrorBoundary>
+          )}
         </div>
 
         {/* Right 1 Col: Prize Payout Calculator & Rules */}
         <div className="space-y-6">
+          {isCreator && <CommissionerPanel leagueId={league.id} />}
+          {isCreator && <DisputeReview leagueId={league.id} />}
+
+          {league.isPrivate && isCreator && league.status === LeagueStatus.UPCOMING && (
+            <InvitationManager leagueId={league.id} />
+          )}
+
           <PrizeCalculator entryFee={league.entryFee} participants={league.currentMembers || league.maxMembers} />
+
+          {league.entryFee > 0 && (
+            <div className="bg-pitch-surface border border-pitch-border rounded-xl p-5 shadow-md space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-white uppercase tracking-wider text-[11px] flex items-center gap-2">
+                    <IconShield className="w-4 h-4 text-emerald-400" />
+                    On-chain escrow audit
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-1">Soroban RPC · get_league</p>
+                </div>
+                <span className={`text-[10px] font-bold uppercase px-2 py-1 rounded border ${
+                  onChainLeague &&
+                  onChainLeague.totalDeposited >= league.entryFee * league.currentMembers &&
+                  onChainLeague.participantCount >= league.currentMembers
+                    ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/30"
+                    : "text-amber-300 bg-amber-500/10 border-amber-500/30"
+                }`}>
+                  {onChainLeague ? `${Math.min(100, Math.round((onChainLeague.totalDeposited / Math.max(league.entryFee * league.currentMembers, 1)) * 100))}% solvent` : "Checking"}
+                </span>
+              </div>
+
+              {onChainLeague ? (
+                <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                  <div className="rounded-lg bg-slate-950/60 border border-slate-800 p-2.5">
+                    <div className="text-[10px] text-slate-500 uppercase font-sans">On-chain deposits</div>
+                    <div className="text-white font-bold mt-1">{onChainLeague.totalDeposited.toFixed(2)} USDC</div>
+                  </div>
+                  <div className="rounded-lg bg-slate-950/60 border border-slate-800 p-2.5">
+                    <div className="text-[10px] text-slate-500 uppercase font-sans">Participants</div>
+                    <div className="text-white font-bold mt-1">{onChainLeague.participantCount} / {league.currentMembers}</div>
+                  </div>
+                  <div className="col-span-2 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Contract status</span>
+                    <span className="text-emerald-400 font-semibold uppercase">{onChainLeague.status}</span>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">{auditError || "Reading escrow state..."}</p>
+              )}
+
+              <div className="flex flex-wrap gap-x-3 gap-y-2 text-[11px] font-semibold">
+                <a href={`${stellarExpertBase}/contract/${escrowContractId}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Escrow contract</a>
+                {usdcAssetContract && <a href={`${stellarExpertBase}/contract/${usdcAssetContract}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">USDC asset</a>}
+                {depositEvidence && <a href={`${stellarExpertBase}/tx/${depositEvidence.txHash}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Your deposit tx</a>}
+                {depositEvidence?.ledgerSeq && <a href={`${stellarExpertBase}/ledger/${depositEvidence.ledgerSeq}`} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300 underline">Ledger #{depositEvidence.ledgerSeq}</a>}
+              </div>
+
+              <EscrowAuditTrail leagueId={String(league.id)} />
+            </div>
+          )}
+
+          {league.entryFee > 0 && (
+            <YieldEstimator
+              defaultPrincipalUsdc={escrowPrincipal}
+              defaultElapsedDays={escrowElapsedDays}
+              defaultTermDays={escrowTermDays}
+              theme="dark"
+              compact
+              title="Escrow yield projection"
+              showFullPageLink
+            />
+          )}
 
           <div className="bg-pitch-surface border border-pitch-border rounded-xl p-5 shadow-md space-y-3 text-xs text-slate-400">
             <h3 className="font-bold text-white uppercase tracking-wider text-[11px] flex items-center gap-2">
@@ -449,7 +818,11 @@ export default function LeagueDetailPage({
 
       {/* Live squad points */}
       {liveSquadEntry && (
-        <LiveSquadModal entry={liveSquadEntry} onClose={() => setLiveSquadUserId(null)} />
+        <LiveSquadModal
+          entry={liveSquadEntry}
+          events={snapshot?.events}
+          onClose={() => setLiveSquadUserId(null)}
+        />
       )}
 
       {/* USDC Payment Modal */}
@@ -461,11 +834,18 @@ export default function LeagueDetailPage({
           leagueName={league.name}
           squadId={myEntry.squadId}
           entryFee={league.entryFee}
-          onPaymentSuccess={() => {
+          onPaymentSuccess={(deposit) => {
+            setDepositEvidence(deposit);
             loadLeagueData();
           }}
         />
       )}
+
+      <Sep24Modal
+        isOpen={showSep24Modal}
+        onClose={() => setShowSep24Modal(false)}
+        initialAccount={null}
+      />
     </div>
   );
 }

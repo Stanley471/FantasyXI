@@ -2,7 +2,13 @@ import { prisma } from "../../config/db.js";
 import {
   ChipType,
   CreateSquadInput,
+  MembershipStatus,
   UpdateSquadInput,
+  SQUAD_RULES,
+  Position,
+  LeagueFormat,
+  MembershipStatus,
+  LeagueStatus,
 } from "../../types/index.js";
 import {
   SquadValidator,
@@ -10,6 +16,30 @@ import {
   SquadLockedError,
   PlayerForValidation,
 } from "./squadValidator.js";
+import {
+  DEADLINE_TRANSACTION_OPTIONS,
+  assertGameweeksOpen,
+  lockSquadForUpdate,
+} from "./deadlineGuard.js";
+import {
+  assertChipPlayable,
+  resolveActiveChipEffect,
+  resolveLeagueChipConfig,
+  resolveLeagueChipPolicy,
+  resolveMysteryChipEffect,
+  type LeagueChipConfig,
+} from "../../models/leagueChipConfig.js";
+import {
+  DraftOwnershipConflictError,
+  findDraftOwnershipConflicts,
+} from "../draft/draftOwnershipService.js";
+import { findLeagueSquadOverrideViolation } from "../league/leagueOverrideRules.js";
+
+/** The earliest gameweek that has not finished: the next (or in-progress) deadline. */
+const NEXT_UNFINISHED_GAMEWEEK = {
+  where: { isFinished: false },
+  orderBy: { deadline: "asc" as const },
+};
 
 /**
  * Custom error thrown when a user attempts to modify a squad they do not own.
@@ -20,6 +50,13 @@ export class SquadForbiddenError extends Error {
   constructor(message: string = "You are not authorized to modify this squad") {
     super(message);
     this.name = "SquadForbiddenError";
+  }
+}
+
+export class SquadRevisionConflictError extends Error {
+  constructor(public readonly currentRevision: Date) {
+    super("This squad changed on the server while your offline edits were pending");
+    this.name = "SquadRevisionConflictError";
   }
 }
 
@@ -43,6 +80,9 @@ export class ChipUnavailableError extends Error {
 /** Lineup snapshot stored when Free Hit is played, restored after the gameweek. */
 interface FreeHitSnapshot {
   budgetRemaining: string;
+  freeTransfers: number;
+  freeTransfersGameweekId: number | null;
+  transferCost?: number | null;
   players: Array<{
     playerId: number;
     isCaptain: boolean;
@@ -51,6 +91,51 @@ interface FreeHitSnapshot {
     positionOrder: number;
     purchasePrice: string;
   }>;
+}
+
+export class ChipCancellationLockedError extends Error {
+  constructor() {
+    super("A chip cannot be cancelled after the gameweek deadline");
+    this.name = "ChipCancellationLockedError";
+  }
+}
+
+export interface CaptaincyPreviewInput {
+  captainId?: number;
+  viceCaptainId?: number;
+}
+
+export interface CaptaincyRolePlayer {
+  playerId: number;
+  displayName: string;
+  position: Position;
+  teamName: string | null;
+  price: number;
+  totalPoints: number;
+  form: number | null;
+  isStarter: boolean;
+  isCaptain: boolean;
+  isViceCaptain: boolean;
+}
+
+export interface CaptaincySwapPreview {
+  squadId: string;
+  gameweek: {
+    id: number;
+    fplId: number;
+    name: string;
+    deadline: string;
+    isLocked: boolean;
+    isFinished: boolean;
+  } | null;
+  locked: boolean;
+  lockReason: string | null;
+  valid: boolean;
+  errors: string[];
+  current: { captain: CaptaincyRolePlayer | null; viceCaptain: CaptaincyRolePlayer | null };
+  proposed: { captain: CaptaincyRolePlayer | null; viceCaptain: CaptaincyRolePlayer | null };
+  changed: boolean;
+  swap: boolean;
 }
 
 /**
@@ -65,6 +150,162 @@ interface FreeHitSnapshot {
 export class SquadService {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   constructor(private readonly db: any = prisma) {}
+
+  private async resolveChipContext(
+    db: any,
+    squadId: string,
+    chipType: ChipType
+  ): Promise<{ leagueId: string | null; policy: LeagueChipConfig }> {
+    const memberships = db.leagueMember?.findMany
+      ? await db.leagueMember.findMany({
+          where: {
+            squadId,
+            status: { in: [MembershipStatus.ACTIVE, MembershipStatus.PENDING] },
+            league: { status: { in: [LeagueStatus.UPCOMING, LeagueStatus.ACTIVE] } },
+          },
+          include: { league: true },
+        })
+      : [];
+
+    const contexts: Array<{ leagueId: string; policy: LeagueChipConfig }> = [];
+    for (const membership of memberships ?? []) {
+      try {
+        contexts.push({
+          leagueId: membership.leagueId,
+          policy: resolveLeagueChipPolicy(membership.league),
+        });
+      } catch {
+        // A malformed legacy configuration cannot unlock private-only chips.
+      }
+    }
+
+    const matching = contexts.find((context) => context.policy.allowedChips.includes(chipType));
+    if (chipType === ChipType.MYSTERY_CHIP || chipType === ChipType.LIMITLESS_WILDCARD) {
+      if (!matching) {
+        throw new ChipUnavailableError(
+          `${chipType} is not available in any active private league for this squad`
+        );
+      }
+      assertChipPlayable(matching.policy, chipType);
+      return matching;
+    }
+
+    if (contexts.length > 0 && !matching) {
+      throw new ChipUnavailableError(
+        `${chipType} is not available under this squad's league chip rules`
+      );
+    }
+
+    return (
+      matching ?? {
+        leagueId: null,
+        policy: resolveLeagueChipConfig({
+          isPrivate: false,
+          preset: "STANDARD",
+        }),
+      }
+    );
+  }
+
+  private async enforceDraftOwnership(
+    tx: any,
+    squadId: string,
+    playerIds: number[]
+  ): Promise<void> {
+    if (!tx.leagueMember?.findMany || !tx.draftPlayerOwnership?.findMany) return;
+
+    const memberships = await tx.leagueMember.findMany({
+      where: { squadId, league: { leagueFormat: LeagueFormat.DRAFT } },
+      select: { leagueId: true },
+    });
+
+    for (const membership of memberships ?? []) {
+      const ownerships = await tx.draftPlayerOwnership.findMany({
+        where: { leagueId: membership.leagueId, playerId: { in: playerIds } },
+        select: { leagueId: true, playerId: true, squadId: true },
+      });
+      const conflicts = findDraftOwnershipConflicts(
+        membership.leagueId,
+        playerIds,
+        ownerships,
+        squadId
+      );
+      if (conflicts.length > 0) {
+        throw new DraftOwnershipConflictError(conflicts);
+      }
+    }
+  }
+
+  private async syncDraftOwnership(
+    tx: any,
+    squadId: string,
+    playerIds: number[]
+  ): Promise<void> {
+    if (!tx.leagueMember?.findMany || !tx.draftPlayerOwnership?.create) return;
+
+    const memberships = await tx.leagueMember.findMany({
+      where: { squadId, league: { leagueFormat: LeagueFormat.DRAFT } },
+      include: { league: { select: { id: true, waiverBudget: true } } },
+    });
+    if (!memberships?.length) return;
+
+    const squad = await tx.squad.findUnique({
+      where: { id: squadId },
+      select: { userId: true },
+    });
+    if (!squad) return;
+
+    for (const membership of memberships) {
+      await tx.draftPlayerOwnership.deleteMany({
+        where: {
+          leagueId: membership.leagueId,
+          squadId,
+          playerId: { notIn: playerIds },
+        },
+      });
+
+      const existing = await tx.draftPlayerOwnership.findMany({
+        where: { leagueId: membership.leagueId, playerId: { in: playerIds } },
+        select: { playerId: true, squadId: true },
+      });
+      const ownedIds = new Set<number>(
+        existing.filter((row: any) => row.squadId === squadId).map((row: any) => row.playerId)
+      );
+      const foreign = existing.find((row: any) => row.squadId !== squadId);
+      if (foreign) {
+        throw new DraftOwnershipConflictError([
+          {
+            leagueId: membership.leagueId,
+            playerId: foreign.playerId,
+            ownedBySquadId: foreign.squadId,
+          },
+        ]);
+      }
+
+      for (const playerId of playerIds) {
+        if (ownedIds.has(playerId)) continue;
+        try {
+          await tx.draftPlayerOwnership.create({
+            data: {
+              leagueId: membership.leagueId,
+              squadId,
+              userId: squad.userId,
+              playerId,
+              roundDrafted: 0,
+              pickNumber: 0,
+            },
+          });
+        } catch (error: any) {
+          if (error?.code === "P2002") {
+            throw new DraftOwnershipConflictError([
+              { leagueId: membership.leagueId, playerId, ownedBySquadId: "another squad" },
+            ]);
+          }
+          throw error;
+        }
+      }
+    }
+  }
 
   /**
    * FPL selling price: half the profit (rounded down) is kept on a price rise,
@@ -123,9 +364,7 @@ export class SquadService {
    * Creates a new 15-player squad for a user.
    */
   public async createSquad(input: CreateSquadInput) {
-    if (!input.name || input.name.trim().length === 0) {
-      throw new SquadValidationError("Squad name is required");
-    }
+    const name = SquadValidator.sanitizeSquadName(input.name);
 
     // Verify user exists
     const user = await prisma.user.findUnique({
@@ -169,7 +408,7 @@ export class SquadService {
       const created = await tx.squad.create({
         data: {
           userId: input.userId,
-          name: input.name.trim(),
+          name,
           budgetRemaining,
         },
       });
@@ -210,8 +449,166 @@ export class SquadService {
   }
 
   /**
+   * Previews a captain/vice-captain change without persisting it. The caller can
+   * see exactly which players would hold each armband before the deadline locks.
+   */
+  public async previewCaptaincySwap(
+    squadId: string,
+    input: CaptaincyPreviewInput,
+    requestingUserId?: string
+  ): Promise<CaptaincySwapPreview> {
+    const squad = await this.db.squad.findUnique({
+      where: { id: squadId },
+      include: {
+        players: {
+          include: { player: { include: { team: true } } },
+          orderBy: { positionOrder: "asc" },
+        },
+      },
+    });
+
+    if (!squad) {
+      throw new SquadValidationError(`Squad ${squadId} not found`);
+    }
+    if (requestingUserId && squad.userId !== requestingUserId) {
+      throw new SquadForbiddenError("You are not authorized to preview changes to this squad");
+    }
+
+    const [governingGameweek, lockedGameweek] = await Promise.all([
+      this.db.gameweek.findFirst(NEXT_UNFINISHED_GAMEWEEK),
+      this.db.gameweek.findFirst({ where: { isLocked: true, settledAt: null } }),
+    ]);
+    const now = Date.now();
+    const deadlinePassed = governingGameweek
+      ? new Date(governingGameweek.deadline).getTime() <= now
+      : false;
+    const locked = Boolean(lockedGameweek || !governingGameweek || deadlinePassed);
+    const lockReason = lockedGameweek
+      ? "The gameweek deadline has passed. Captaincy changes are locked."
+      : !governingGameweek
+        ? "No open gameweek is available for captaincy changes."
+        : deadlinePassed
+          ? "The gameweek deadline has passed. Captaincy changes are locked."
+          : null;
+
+    const toRolePlayer = (selection: any): CaptaincyRolePlayer => ({
+      playerId: selection.playerId,
+      displayName: selection.player.displayName,
+      position: selection.player.position,
+      teamName: selection.player.team?.shortName ?? selection.player.team?.name ?? null,
+      price: Number(selection.player.price),
+      totalPoints: selection.player.totalPoints,
+      form: selection.player.form == null ? null : Number(selection.player.form),
+      isStarter: selection.isStarter,
+      isCaptain: selection.isCaptain,
+      isViceCaptain: selection.isViceCaptain,
+    });
+
+    const selections = new Map<number, any>(
+      squad.players.map((selection: any) => [selection.playerId, selection])
+    );
+    const currentCaptain = squad.players.find((p: any) => p.isCaptain) ?? null;
+    const currentViceCaptain = squad.players.find((p: any) => p.isViceCaptain) ?? null;
+
+    let proposedCaptainId = currentCaptain?.playerId ?? null;
+    let proposedViceCaptainId = currentViceCaptain?.playerId ?? null;
+
+    if (input.captainId !== undefined) proposedCaptainId = input.captainId;
+    if (input.viceCaptainId !== undefined) proposedViceCaptainId = input.viceCaptainId;
+
+    // Setting the current vice-captain as captain (or vice versa) previews a
+    // direct armband swap, so the displaced player keeps the other armband.
+    if (input.captainId !== undefined && input.viceCaptainId === undefined) {
+      if (input.captainId === currentViceCaptain?.playerId) {
+        proposedViceCaptainId = currentCaptain?.playerId ?? null;
+      } else if (proposedViceCaptainId === proposedCaptainId) {
+        proposedViceCaptainId = currentCaptain?.playerId ?? null;
+      }
+    }
+    if (input.viceCaptainId !== undefined && input.captainId === undefined) {
+      if (input.viceCaptainId === currentCaptain?.playerId) {
+        proposedCaptainId = currentViceCaptain?.playerId ?? null;
+      } else if (proposedCaptainId === proposedViceCaptainId) {
+        proposedCaptainId = currentViceCaptain?.playerId ?? null;
+      }
+    }
+
+    const errors: string[] = [];
+    if (lockReason) errors.push(lockReason);
+
+    const proposedCaptain = proposedCaptainId === null ? null : selections.get(proposedCaptainId) ?? null;
+    const proposedViceCaptain =
+      proposedViceCaptainId === null ? null : selections.get(proposedViceCaptainId) ?? null;
+
+    if (proposedCaptainId !== null && !proposedCaptain) {
+      errors.push(`Player ${proposedCaptainId} is not in this squad`);
+    }
+    if (proposedViceCaptainId !== null && !proposedViceCaptain) {
+      errors.push(`Player ${proposedViceCaptainId} is not in this squad`);
+    }
+    if (!proposedCaptain) errors.push("A captain must be selected");
+    if (!proposedViceCaptain) errors.push("A vice-captain must be selected");
+    if (
+      proposedCaptainId !== null &&
+      proposedViceCaptainId !== null &&
+      proposedCaptainId === proposedViceCaptainId
+    ) {
+      errors.push("Captain and vice-captain must be different players");
+    }
+    if (proposedCaptain && !proposedCaptain.isStarter) {
+      errors.push("Captain must be in the starting XI");
+    }
+    if (proposedViceCaptain && !proposedViceCaptain.isStarter) {
+      errors.push("Vice-captain must be in the starting XI");
+    }
+
+    const changed =
+      (currentCaptain?.playerId ?? null) !== proposedCaptainId ||
+      (currentViceCaptain?.playerId ?? null) !== proposedViceCaptainId;
+    const swap = Boolean(
+      currentCaptain &&
+        currentViceCaptain &&
+        proposedCaptainId === currentViceCaptain.playerId &&
+        proposedViceCaptainId === currentCaptain.playerId
+    );
+
+    return {
+      squadId,
+      gameweek: governingGameweek
+        ? {
+            id: governingGameweek.id,
+            fplId: governingGameweek.fplId,
+            name: governingGameweek.name,
+            deadline: new Date(governingGameweek.deadline).toISOString(),
+            isLocked: Boolean(governingGameweek.isLocked),
+            isFinished: Boolean(governingGameweek.isFinished),
+          }
+        : null,
+      locked,
+      lockReason,
+      valid: errors.length === 0,
+      errors,
+      current: {
+        captain: currentCaptain ? toRolePlayer(currentCaptain) : null,
+        viceCaptain: currentViceCaptain ? toRolePlayer(currentViceCaptain) : null,
+      },
+      proposed: {
+        captain: proposedCaptain ? toRolePlayer(proposedCaptain) : null,
+        viceCaptain: proposedViceCaptain ? toRolePlayer(proposedViceCaptain) : null,
+      },
+      changed,
+      swap,
+    };
+  }
+
+  /**
    * Updates a squad's lineup, captaincy, or transfers.
    * Throws SquadLockedError if the active gameweek deadline has passed.
+   *
+   * Deadline enforcement is race-free: the squad row is locked for the whole
+   * transaction, all state is re-read under that lock, and the deadline is
+   * re-checked against the database clock as the last step before commit.
+   * A request that raced the deadline is rolled back, never half-applied.
    */
   public async updateSquad(
     squadId: string,
@@ -227,14 +624,17 @@ export class SquadService {
       throw new SquadValidationError(`Squad ${squadId} not found`);
     }
 
+    const name = input.name !== undefined ? SquadValidator.sanitizeSquadName(input.name) : undefined;
+
     if (requestingUserId && existing.userId !== requestingUserId) {
       throw new SquadForbiddenError(
         "You are not authorized to modify this squad"
       );
     }
 
-    // Check gameweek deadline
-    const currentGameweek = await prisma.gameweek.findFirst({
+    // Fast-fail deadline checks before taking any locks. They are repeated
+    // authoritatively inside the transaction below.
+    const currentGameweek = await this.db.gameweek.findFirst({
       where: { isCurrent: true },
     });
 
@@ -243,121 +643,209 @@ export class SquadService {
     }
 
     // Squads stay locked from the deadline lock until the gameweek is settled
-    const lockedGameweek = await prisma.gameweek.findFirst({
+    const lockedGameweek = await this.db.gameweek.findFirst({
       where: { isLocked: true, settledAt: null },
     });
     if (lockedGameweek) {
       throw new SquadLockedError(lockedGameweek.deadline);
     }
 
-    // Fetch players for validation
-    const playerIds = input.players.map((p) => p.playerId);
-    const dbPlayers = await prisma.player.findMany({
-      where: { id: { in: playerIds } },
-      select: {
-        id: true,
-        teamId: true,
-        position: true,
-        price: true,
-        displayName: true,
-      },
-    });
-
-    // Selling price of every player currently owned
-    const owned = new Map<number, any>(
-      existing.players.map((sp: any) => [sp.playerId, sp])
-    );
-    const sellPrices = new Map<number, number>(
-      existing.players.map((sp: any) => [
-        sp.playerId,
-        SquadService.calculateSellingPrice(Number(sp.purchasePrice), Number(sp.player.price)),
-      ])
-    );
-
-    // Kept players are valued at their selling price, new signings at current price,
-    // so the budget check becomes: bank + sales >= purchases
-    const playersForValidation: PlayerForValidation[] = dbPlayers.map((p) => ({
-      id: p.id,
-      teamId: p.teamId,
-      position: p.position,
-      price: owned.has(p.id) ? sellPrices.get(p.id)! : Number(p.price),
-      displayName: p.displayName,
-    }));
-
-    const totalSellValue = [...sellPrices.values()].reduce((sum, v) => sum + v, 0);
-    const availableFunds =
-      Math.round((Number(existing.budgetRemaining) + totalSellValue) * 10) / 10;
-
-    const validated = SquadValidator.validateSquad(
-      input.players,
-      playersForValidation,
-      availableFunds
-    );
-
-    const budgetRemaining = Math.round((availableFunds - validated.totalCost) * 10) / 10;
-    const playerMap = new Map(dbPlayers.map((p) => [p.id, p]));
-
-    // Work out transfers against the currently owned players
-    const newIds = new Set(playerIds);
-    const outgoing = existing.players
-      .filter((sp: any) => !newIds.has(sp.playerId))
-      .map((sp: any) => ({ id: sp.playerId, position: sp.player.position }));
-    const incoming = dbPlayers
-      .filter((p) => !owned.has(p.id))
-      .map((p) => ({ id: p.id, position: p.position }));
-    const transfers = SquadService.pairTransfers(outgoing, incoming);
-
-    let transferGameweek: { id: number } | null = null;
-    let transferCosts: number[] = [];
-    let freeTransfersLeft = existing.freeTransfers;
-
-    if (transfers.length > 0) {
-      // Transfers count towards the next gameweek whose deadline has not passed
-      const targetGameweek = await prisma.gameweek.findFirst({
-        where: { deadline: { gt: new Date() } },
-        orderBy: { deadline: "asc" },
-      });
-      if (!targetGameweek) {
-        throw new SquadValidationError("Transfers are closed: no upcoming gameweek");
-      }
-
-      let available = existing.freeTransfers;
-      if (
-        existing.freeTransfersGameweekId !== null &&
-        existing.freeTransfersGameweekId !== targetGameweek.id
-      ) {
-        const savedGameweek = await prisma.gameweek.findUnique({
-          where: { id: existing.freeTransfersGameweekId },
-        });
-        const elapsed = savedGameweek ? targetGameweek.fplId - savedGameweek.fplId : 1;
-        available = SquadService.rollFreeTransfers(existing.freeTransfers, elapsed);
-      }
-
-      transferGameweek = targetGameweek;
-      transferCosts = SquadService.calculateTransferCosts(transfers.length, available);
-      freeTransfersLeft = Math.max(0, available - transfers.length);
+    const nextGameweek = await this.db.gameweek.findFirst(NEXT_UNFINISHED_GAMEWEEK);
+    if (nextGameweek) {
+      SquadValidator.validateDeadline(nextGameweek.deadline);
     }
 
-    return prisma.$transaction(async (tx) => {
-      // 1. Update squad metadata, bank and free transfer balance
+    if (!Array.isArray(input?.players)) {
+      throw new SquadValidationError("players must be an array of squad selections");
+    }
+
+    return this.db.$transaction(async (tx: any) => {
+      // 1. Serialise concurrent edits of this squad and re-read it under the lock
+      await lockSquadForUpdate(tx, squadId);
+      const squad = await tx.squad.findUnique({
+        where: { id: squadId },
+        include: { players: { include: { player: true } } },
+      });
+      if (!squad) {
+        throw new SquadValidationError(`Squad ${squadId} not found`);
+      }
+
+      if (input.expectedUpdatedAt !== undefined) {
+        const expectedTime = Date.parse(input.expectedUpdatedAt);
+        if (!Number.isFinite(expectedTime)) {
+          throw new SquadValidationError("expectedUpdatedAt must be a valid timestamp");
+        }
+        if (squad.updatedAt.getTime() !== expectedTime) {
+          throw new SquadRevisionConflictError(squad.updatedAt);
+        }
+      }
+
+      // The earliest unfinished gameweek governs every edit: once its deadline
+      // passes, edits are rejected (not rolled into the following gameweek)
+      // until it is finished, and transfers count towards it.
+      const governingGameweek = await tx.gameweek.findFirst(NEXT_UNFINISHED_GAMEWEEK);
+      if (governingGameweek) {
+        await assertGameweeksOpen(tx, [governingGameweek.id]);
+      }
+
+      // Fetch players for validation
+      const playerIds = input.players.map((p) => p.playerId);
+      const dbPlayers: Array<{
+        id: number;
+        teamId: number;
+        position: Position;
+        price: any;
+        displayName: string;
+      }> = await tx.player.findMany({
+        where: { id: { in: playerIds } },
+        select: {
+          id: true,
+          teamId: true,
+          position: true,
+          price: true,
+          displayName: true,
+        },
+      });
+
+      await this.enforceDraftOwnership(tx, squadId, playerIds);
+
+      const activeChipUsage =
+        governingGameweek && tx.squadChipUsage?.findUnique
+          ? await tx.squadChipUsage.findUnique({
+              where: {
+                squadId_gameweekId: { squadId, gameweekId: governingGameweek.id },
+              },
+            })
+          : null;
+      const activeChip =
+        activeChipUsage && !activeChipUsage.cancelledAt ? activeChipUsage.chipType : null;
+      const effectiveChip = resolveActiveChipEffect(activeChip, activeChipUsage?.metadata);
+      const isLimitlessWildcard = effectiveChip === ChipType.LIMITLESS_WILDCARD;
+
+      // Selling price of every player currently owned
+      const owned = new Map<number, any>(
+        squad.players.map((sp: any) => [sp.playerId, sp])
+      );
+      const sellPrices = new Map<number, number>(
+        squad.players.map((sp: any) => [
+          sp.playerId,
+          SquadService.calculateSellingPrice(Number(sp.purchasePrice), Number(sp.player.price)),
+        ])
+      );
+
+      // Kept players are valued at their selling price, new signings at current price,
+      // so the budget check becomes: bank + sales >= purchases
+      const playersForValidation: PlayerForValidation[] = dbPlayers.map((p) => ({
+        id: p.id,
+        teamId: p.teamId,
+        position: p.position,
+        price: owned.has(p.id) ? sellPrices.get(p.id)! : Number(p.price),
+        displayName: p.displayName,
+      }));
+
+      const totalSellValue = [...sellPrices.values()].reduce((sum, v) => sum + v, 0);
+      const availableFunds =
+        Math.round((Number(squad.budgetRemaining) + totalSellValue) * 10) / 10;
+
+      const validated = SquadValidator.validateSquad(
+        input.players,
+        playersForValidation,
+        isLimitlessWildcard ? 9999 : availableFunds
+      );
+
+      if (typeof tx.leagueMember?.findMany === "function") {
+        const memberships: Array<{ league?: any }> = await tx.leagueMember.findMany({
+          where: {
+            squadId,
+            status: { in: [MembershipStatus.ACTIVE, MembershipStatus.PENDING] },
+          },
+          include: { league: true },
+        });
+        const overrideViolations = memberships
+          .map((membership) => membership.league)
+          .filter((league): league is any => Boolean(league))
+          .map((league) =>
+            findLeagueSquadOverrideViolation(
+              league,
+              dbPlayers.map((player) => ({
+                teamId: player.teamId,
+                price: Number(player.price),
+              }))
+            )
+          )
+          .filter((violation): violation is string => Boolean(violation));
+        if (overrideViolations.length > 0) {
+          throw new SquadValidationError(overrideViolations);
+        }
+      }
+
+      const budgetRemaining = isLimitlessWildcard
+        ? Number(squad.budgetRemaining)
+        : Math.round((availableFunds - validated.totalCost) * 10) / 10;
+      const playerMap = new Map(dbPlayers.map((p) => [p.id, p]));
+
+      // Work out transfers against the currently owned players
+      const newIds = new Set(playerIds);
+      const outgoing = squad.players
+        .filter((sp: any) => !newIds.has(sp.playerId))
+        .map((sp: any) => ({ id: sp.playerId, position: sp.player.position }));
+      const incoming = dbPlayers
+        .filter((p) => !owned.has(p.id))
+        .map((p) => ({ id: p.id, position: p.position }));
+      const transfers = SquadService.pairTransfers(outgoing, incoming);
+
+      let transferGameweek: { id: number; fplId: number } | null = null;
+      let transferCosts: number[] = [];
+      let freeTransfersLeft = squad.freeTransfers;
+
+      if (transfers.length > 0) {
+        const targetGameweek = governingGameweek;
+        if (!targetGameweek) {
+          throw new SquadValidationError("Transfers are closed: no upcoming gameweek");
+        }
+
+        transferGameweek = targetGameweek;
+        if (isLimitlessWildcard) {
+          // Limitless Wildcard waives all transfer fees and keeps the banked
+          // free transfers intact for the following gameweek.
+          transferCosts = Array.from({ length: transfers.length }, () => 0);
+        } else {
+          let available = squad.freeTransfers;
+          if (
+            squad.freeTransfersGameweekId !== null &&
+            squad.freeTransfersGameweekId !== targetGameweek.id
+          ) {
+            const savedGameweek = await tx.gameweek.findUnique({
+              where: { id: squad.freeTransfersGameweekId },
+            });
+            const elapsed = savedGameweek ? targetGameweek.fplId - savedGameweek.fplId : 1;
+            available = SquadService.rollFreeTransfers(squad.freeTransfers, elapsed);
+          }
+
+          transferCosts = SquadService.calculateTransferCosts(transfers.length, available);
+          freeTransfersLeft = Math.max(0, available - transfers.length);
+        }
+      }
+
+      // 2. Update squad metadata, bank and free transfer balance
       await tx.squad.update({
         where: { id: squadId },
         data: {
-          name: input.name ? input.name.trim() : existing.name,
+          name: name ?? squad.name,
           budgetRemaining,
-          ...(transferGameweek && {
+          ...(transferGameweek && !isLimitlessWildcard && {
             freeTransfers: freeTransfersLeft,
             freeTransfersGameweekId: transferGameweek.id,
           }),
         },
       });
 
-      // 2. Remove sold players
+      // 3. Remove sold players
       await tx.squadPlayer.deleteMany({
         where: { squadId, playerId: { in: outgoing.map((p: { id: number }) => p.id) } },
       });
 
-      // 3. Update lineup of kept players, preserving their purchase price
+      // 4. Update lineup of kept players, preserving their purchase price
       for (const sel of input.players.filter((p) => owned.has(p.playerId))) {
         await tx.squadPlayer.update({
           where: { squadId_playerId: { squadId, playerId: sel.playerId } },
@@ -370,7 +858,7 @@ export class SquadService {
         });
       }
 
-      // 4. Insert new signings at their current price
+      // 5. Insert new signings at their current price
       await tx.squadPlayer.createMany({
         data: input.players
           .filter((sel) => !owned.has(sel.playerId))
@@ -385,7 +873,9 @@ export class SquadService {
           })),
       });
 
-      // 5. Transfer audit history
+      await this.syncDraftOwnership(tx, squadId, playerIds);
+
+      // 6. Transfer audit history
       if (transferGameweek) {
         await tx.squadTransfer.createMany({
           data: transfers.map((t, i) => ({
@@ -400,8 +890,7 @@ export class SquadService {
         });
       }
 
-      // Return updated squad with players
-      return tx.squad.findUnique({
+      const updated = await tx.squad.findUnique({
         where: { id: squadId },
         include: {
           players: {
@@ -414,7 +903,23 @@ export class SquadService {
           },
         },
       });
-    });
+
+      // 7. Authoritative deadline check, last before commit: late requests roll back
+      const stillLocked = await tx.gameweek.findFirst({
+        where: { isLocked: true, settledAt: null },
+      });
+      if (stillLocked) {
+        throw new SquadLockedError(stillLocked.deadline);
+      }
+      await assertGameweeksOpen(
+        tx,
+        [currentGameweek?.id, governingGameweek?.id].filter(
+          (id): id is number => typeof id === "number"
+        )
+      );
+
+      return updated;
+    }, DEADLINE_TRANSACTION_OPTIONS);
   }
 
   /**
@@ -471,42 +976,75 @@ export class SquadService {
       }),
     ]);
 
-    if (usedThisGameweek) {
+    if (usedThisGameweek && !usedThisGameweek.cancelledAt) {
       throw new ChipUnavailableError(
         `A chip (${usedThisGameweek.chipType}) is already active for ${gameweek.name}`
       );
     }
-    if (usedThisSeason) {
+    if (usedThisSeason && !usedThisSeason.cancelledAt) {
       throw new ChipUnavailableError(
         `${chipType} has already been used this season`
       );
     }
 
-    let previousLineup: FreeHitSnapshot | undefined;
-    if (chipType === ChipType.FREE_HIT) {
-      previousLineup = {
-        budgetRemaining: squad.budgetRemaining.toString(),
-        players: squad.players.map((sp: any) => ({
-          playerId: sp.playerId,
-          isCaptain: sp.isCaptain,
-          isViceCaptain: sp.isViceCaptain,
-          isStarter: sp.isStarter,
-          positionOrder: sp.positionOrder,
-          purchasePrice: sp.purchasePrice.toString(),
-        })),
-      };
+    const chipContext = await this.resolveChipContext(this.db, squadId, chipType);
+    let chipMetadata: Record<string, unknown> | undefined;
+    if (chipType === ChipType.MYSTERY_CHIP) {
+      const mysteryEffect = resolveMysteryChipEffect(
+        chipContext.policy,
+        `${squadId}:${gameweek.season}:${gameweekId}:${chipContext.leagueId ?? "standard"}`
+      );
+      chipMetadata = { mysteryEffect };
     }
 
     try {
-      return await this.db.squadChipUsage.create({
-        data: {
-          squadId,
-          gameweekId,
-          chipType,
-          season: gameweek.season,
-          previousLineup,
-        },
-      });
+      return await this.db.$transaction(async (tx: any) => {
+        await lockSquadForUpdate(tx, squadId);
+        const currentSquad = await tx.squad.findUnique({ where: { id: squadId }, include: { players: true } });
+        if (!currentSquad) throw new SquadValidationError(`Squad ${squadId} not found`);
+        let previousLineup: FreeHitSnapshot | undefined;
+        if (chipType === ChipType.FREE_HIT || chipType === ChipType.WILDCARD) {
+          const previousScore = tx.squadGameweekScore
+            ? await tx.squadGameweekScore.findUnique({ where: { squadId_gameweekId: { squadId, gameweekId } } })
+            : null;
+          previousLineup = {
+            budgetRemaining: currentSquad.budgetRemaining.toString(),
+            freeTransfers: currentSquad.freeTransfers,
+            freeTransfersGameweekId: currentSquad.freeTransfersGameweekId,
+            transferCost: previousScore?.transferCost ?? null,
+            players: currentSquad.players.map((sp: any) => ({
+              playerId: sp.playerId,
+              isCaptain: sp.isCaptain,
+              isViceCaptain: sp.isViceCaptain,
+              isStarter: sp.isStarter,
+              positionOrder: sp.positionOrder,
+              purchasePrice: sp.purchasePrice.toString(),
+            })),
+          };
+        }
+        const usage = await tx.squadChipUsage.upsert({
+          where: { squadId_gameweekId: { squadId, gameweekId } },
+          create: {
+            squadId,
+            gameweekId,
+            chipType,
+            season: gameweek.season,
+            previousLineup,
+            ...(chipMetadata ? { metadata: chipMetadata } : {}),
+          },
+          update: {
+            chipType,
+            season: gameweek.season,
+            previousLineup,
+            cancelledAt: null,
+            revertedAt: null,
+            ...(chipMetadata ? { metadata: chipMetadata } : {}),
+          },
+        });
+        // Authoritative deadline check at commit time: a chip that raced the deadline is rolled back
+        await assertGameweeksOpen(tx, [gameweekId]);
+        return usage;
+      }, DEADLINE_TRANSACTION_OPTIONS);
     } catch (error: any) {
       // Unique constraints enforce the chip rules under concurrent requests
       if (error?.code === "P2002") {
@@ -514,6 +1052,80 @@ export class SquadService {
           `${chipType} cannot be played: a chip is already active for this gameweek or was used this season`
         );
       }
+      throw error;
+    }
+  }
+
+  /** Cancels a Free Hit or Wildcard and restores the state captured at activation. */
+  public async cancelChip(squadId: string, gameweekId: number, requestingUserId: string) {
+    const squad = await this.db.squad.findUnique({ where: { id: squadId } });
+    if (!squad) throw new SquadValidationError(`Squad ${squadId} not found`);
+    if (squad.userId !== requestingUserId) throw new SquadForbiddenError();
+
+    try {
+      return await this.db.$transaction(async (tx: any) => {
+        await lockSquadForUpdate(tx, squadId);
+        const usage = await tx.squadChipUsage.findUnique({
+          where: { squadId_gameweekId: { squadId, gameweekId } },
+        });
+        const cancellableChips: ChipType[] = [
+          ChipType.FREE_HIT,
+          ChipType.WILDCARD,
+          ChipType.MYSTERY_CHIP,
+          ChipType.LIMITLESS_WILDCARD,
+        ];
+        if (!usage || usage.cancelledAt || !cancellableChips.includes(usage.chipType)) {
+          throw new ChipUnavailableError(
+            "Only an active Free Hit, Wildcard, Mystery Chip or Limitless Wildcard can be cancelled"
+          );
+        }
+        if (
+          (usage.chipType === ChipType.FREE_HIT || usage.chipType === ChipType.WILDCARD) &&
+          !usage.previousLineup
+        ) {
+          throw new ChipUnavailableError("The active chip has no lineup snapshot to restore");
+        }
+        try {
+          await assertGameweeksOpen(tx, [gameweekId]);
+        } catch (error) {
+          if (error instanceof SquadLockedError) throw new ChipCancellationLockedError();
+          throw error;
+        }
+        const snapshot = (usage.previousLineup as FreeHitSnapshot | null) ?? null;
+        if (snapshot) {
+          await tx.squadPlayer.deleteMany({ where: { squadId } });
+          await tx.squadPlayer.createMany({
+            data: snapshot.players.map((player) => ({ squadId, ...player })),
+          });
+          await tx.squad.update({
+            where: { id: squadId },
+            data: {
+              budgetRemaining: snapshot.budgetRemaining,
+              freeTransfers: snapshot.freeTransfers,
+              freeTransfersGameweekId: snapshot.freeTransfersGameweekId,
+            },
+          });
+          if (snapshot.transferCost !== null && snapshot.transferCost !== undefined) {
+            await tx.squadGameweekScore.update({
+              where: { squadId_gameweekId: { squadId, gameweekId } },
+              data: { transferCost: snapshot.transferCost },
+            });
+          }
+        }
+        await tx.squadChipCancellation.create({
+          data: {
+            usageId: usage.id,
+            squadId,
+            gameweekId,
+            chipType: usage.chipType,
+            snapshot: snapshot ?? {},
+          },
+        });
+        return tx.squadChipUsage.update({ where: { id: usage.id }, data: { cancelledAt: new Date() } });
+      }, { ...DEADLINE_TRANSACTION_OPTIONS, isolationLevel: "Serializable" });
+    } catch (error: any) {
+      if (error instanceof ChipCancellationLockedError || error instanceof ChipUnavailableError) throw error;
+      if (error?.code === "P2034") throw new ChipCancellationLockedError();
       throw error;
     }
   }
@@ -529,6 +1141,7 @@ export class SquadService {
     if (
       !usage ||
       usage.chipType !== ChipType.FREE_HIT ||
+      usage.cancelledAt ||
       usage.revertedAt ||
       !usage.previousLineup
     ) {
@@ -574,6 +1187,9 @@ export class SquadService {
           include: { gameweek: true },
           orderBy: { gameweekId: "desc" },
         },
+        chipUsages: {
+          orderBy: { gameweekId: "desc" },
+        },
       },
     });
 
@@ -599,8 +1215,62 @@ export class SquadService {
           },
           orderBy: { positionOrder: "asc" },
         },
+        chipUsages: {
+          orderBy: { gameweekId: "desc" },
+        },
       },
     });
+  }
+
+  /**
+   * Total team value: bank (available budget) plus the current selling price
+   * of every squad player. Selling price applies the FPL sell-on fee (half
+   * the profit, rounded down) so a squad's value tracks daily FPL price
+   * changes rather than the flat purchase price.
+   */
+  public static calculateTeamValue(
+    budgetRemaining: number,
+    players: Array<{ purchasePrice: number; currentPrice: number }>
+  ): number {
+    const squadValue = players.reduce(
+      (sum, p) =>
+        sum + SquadService.calculateSellingPrice(p.purchasePrice, p.currentPrice),
+      0
+    );
+    return Math.round((budgetRemaining + squadValue) * 10) / 10;
+  }
+
+  /**
+   * Computes a squad's current bank balance, squad (selling) value and total
+   * team value using each player's live FPL price. Reflects daily price
+   * fluctuations synced by `syncDailyPlayerPrices` without requiring the
+   * bank balance itself to be mutated (only transfers change the bank).
+   */
+  public async getSquadValuation(squadId: string): Promise<{
+    squadId: string;
+    bank: number;
+    squadValue: number;
+    teamValue: number;
+  }> {
+    const squad = await this.db.squad.findUnique({
+      where: { id: squadId },
+      include: { players: { include: { player: true } } },
+    });
+
+    if (!squad) {
+      throw new SquadValidationError(`Squad with ID ${squadId} not found`);
+    }
+
+    const bank = Number(squad.budgetRemaining);
+    const players = squad.players.map((sp: any) => ({
+      purchasePrice: Number(sp.purchasePrice),
+      currentPrice: Number(sp.player.price),
+    }));
+
+    const teamValue = SquadService.calculateTeamValue(bank, players);
+    const squadValue = Math.round((teamValue - bank) * 10) / 10;
+
+    return { squadId, bank, squadValue, teamValue };
   }
 }
 

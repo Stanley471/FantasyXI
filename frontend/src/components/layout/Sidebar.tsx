@@ -4,28 +4,37 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
+import { useLocale } from "@/context/LocaleContext";
+import { FantasyXILogo } from "@/components/ui/FantasyXILogo";
 import {
-  FootballIcon,
-  PitchIcon,
-  TrophyIcon,
-  CalendarIcon,
-  UsersIcon,
-  UserIcon,
-  LogOutIcon,
-  ShieldIcon,
+  IconFootball,
+  IconTrophy,
+  IconCalendar,
+  IconUsers,
+  IconUser,
+  IconLogOut,
+  IconChart,
+  IconMedal,
+  IconPlus,
+  IconTrendingUp,
 } from "@/components/ui/Icons";
 
 export const Sidebar: React.FC = () => {
   const pathname = usePathname();
   const { user, isAuthenticated, logout } = useAuth();
+  const { t } = useLocale();
 
   const navItems = [
-    { label: "Home", href: "/", icon: FootballIcon },
-    { label: "My Team", href: "/team", icon: PitchIcon },
-    { label: "Leagues", href: "/leagues", icon: TrophyIcon },
-    { label: "Fixtures", href: "/fixtures", icon: CalendarIcon },
-    { label: "Players", href: "/players", icon: UsersIcon },
-    { label: "Profile", href: "/profile", icon: UserIcon },
+    { label: t("nav.dashboard"), href: "/", icon: IconFootball },
+    { label: t("nav.leagues"), href: "/leagues", icon: IconTrophy },
+    { label: t("nav.createLeague"), href: "/leagues/create", icon: IconPlus },
+    { label: t("nav.team"), href: "/team", icon: IconFootball },
+    { label: t("nav.leaderboard"), href: "/leaderboard", icon: IconMedal },
+    { label: t("nav.fixtures"), href: "/fixtures", icon: IconCalendar },
+    { label: t("nav.players"), href: "/players", icon: IconUsers },
+    { label: t("nav.analytics"), href: "/analytics", icon: IconChart },
+    { label: "Escrow Yield", href: "/escrow/yield", icon: IconTrendingUp },
+    { label: t("nav.profile"), href: "/profile", icon: IconUser },
   ];
 
   const isActive = (href: string) => {
@@ -34,22 +43,11 @@ export const Sidebar: React.FC = () => {
   };
 
   return (
-    <aside className="hidden md:flex flex-col w-64 bg-slate-950 border-r border-slate-800/80 p-5 shrink-0 select-none justify-between h-screen sticky top-0">
-      <div>
-        {/* Logo */}
-        <Link href="/" className="flex items-center gap-3 px-2 py-2 mb-8 group">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center text-white shadow-lg shadow-emerald-900/30 group-hover:scale-105 transition-transform duration-150">
-            <FootballIcon size={22} className="text-white" />
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-black text-lg tracking-tight text-white">Fantasy</span>
-              <span className="font-black text-lg tracking-tight text-emerald-400">XI</span>
-            </div>
-            <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              Premier League
-            </span>
-          </div>
+    <aside className="hidden md:flex flex-col w-64 bg-white border-r border-slate-200/80 p-5 shrink-0 select-none justify-between h-screen sticky top-0 shadow-sm z-30">
+      <div className="flex flex-col gap-6">
+        {/* Brand Logo */}
+        <Link href="/" className="px-2 py-1 group">
+          <FantasyXILogo size={38} showText={true} variant="light" />
         </Link>
 
         {/* Navigation Links */}
@@ -61,16 +59,25 @@ export const Sidebar: React.FC = () => {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-150 ${
+                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-150 ${
                   active
-                    ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 shadow-sm"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/80 border border-transparent"
+                    ? "bg-[#37003c] text-white shadow-md shadow-[#37003c]/20"
+                    : "text-slate-600 hover:text-[#37003c] hover:bg-slate-100/80"
                 }`}
               >
-                <Icon size={18} className={active ? "text-emerald-400" : "text-slate-400"} />
+                <Icon
+                  size={19}
+                  className={active ? "text-[#00ff87]" : "text-slate-400 group-hover:text-[#37003c]"}
+                />
                 <span>{item.label}</span>
                 {item.href === "/leagues" && (
-                  <span className="ml-auto text-[10px] uppercase font-mono font-bold text-amber-400/90 tracking-wider">
+                  <span
+                    className={`ml-auto text-[10px] uppercase font-mono font-bold tracking-wider px-1.5 py-0.5 rounded-md ${
+                      active
+                        ? "bg-white/20 text-white"
+                        : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                    }`}
+                  >
                     USDC
                   </span>
                 )}
@@ -78,41 +85,58 @@ export const Sidebar: React.FC = () => {
             );
           })}
         </nav>
+
+        {/* Play & Win Promotion Card */}
+        <div className="relative rounded-2xl bg-gradient-to-br from-[#37003c] via-[#4d0c5a] to-[#25002b] p-4 text-white overflow-hidden shadow-lg shadow-[#37003c]/15">
+          <div className="absolute -right-4 -bottom-4 w-20 h-20 bg-[#00ff87]/15 rounded-full blur-xl pointer-events-none" />
+          <p className="text-xs font-black tracking-wide uppercase text-[#00ff87] mb-1">
+            Play. Compete. Win.
+          </p>
+          <p className="text-xs text-slate-200 leading-relaxed mb-3">
+            Join private leagues with instant finality, low fees, and Soroban smart escrow.
+          </p>
+          <Link
+            href="/leagues/create"
+            className="inline-flex items-center justify-center w-full py-2 px-3 rounded-lg text-xs font-bold bg-[#00ff87] text-[#24002e] hover:bg-[#00e575] transition-all shadow-sm"
+          >
+            Create League &rarr;
+          </Link>
+        </div>
       </div>
 
-      {/* Footer / User Profile Area */}
-      <div className="pt-4 border-t border-slate-800/80">
+      {/* User Session Footer */}
+      <div className="pt-4 border-t border-slate-100">
         {isAuthenticated && user ? (
-          <div className="flex items-center justify-between p-2 rounded-xl bg-slate-900/70 border border-slate-800/80">
+          <div className="flex items-center justify-between p-2 rounded-xl bg-slate-50 border border-slate-200/80">
             <Link href="/profile" className="flex items-center gap-2.5 min-w-0 flex-1 hover:opacity-90">
-              <div className="w-8 h-8 rounded-full bg-emerald-700/50 border border-emerald-500/30 flex items-center justify-center font-bold text-xs text-emerald-300 shrink-0">
+              <div className="w-8 h-8 rounded-full bg-[#37003c] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-sm">
                 {user.username.slice(0, 2).toUpperCase()}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-slate-200 truncate">{user.username}</p>
-                <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
+                <p className="text-xs font-bold text-slate-900 truncate">{user.username}</p>
+                <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
               </div>
             </Link>
             <button
-              onClick={logout}
+              onClick={() => logout()}
               title="Sign Out"
               aria-label="Sign Out"
-              className="p-1.5 text-slate-400 hover:text-rose-400 rounded-md hover:bg-slate-800/80 transition-colors ml-1 cursor-pointer"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
             >
-              <LogOutIcon size={16} />
+              <IconLogOut size={16} />
             </button>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="flex flex-col gap-2">
             <Link
               href="/login"
-              className="flex items-center justify-center w-full py-2.5 px-3 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors text-center"
+              className="w-full text-center py-2 px-3 rounded-xl text-xs font-bold bg-[#37003c] text-white hover:bg-[#28002c] transition-colors"
             >
               Sign In
             </Link>
             <Link
               href="/register"
-              className="flex items-center justify-center w-full py-2 px-3 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-900 text-center transition-colors"
+              className="w-full text-center py-2 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
             >
               Create Account
             </Link>
@@ -122,3 +146,5 @@ export const Sidebar: React.FC = () => {
     </aside>
   );
 };
+
+export default Sidebar;

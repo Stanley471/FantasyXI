@@ -5,6 +5,8 @@ import {
   SquadValidationError,
   SquadLockedError,
   PlayerForValidation,
+  calculateSquadBudget,
+  MAX_SQUAD_NAME_LENGTH,
 } from "../services/squad/squadValidator.js";
 import { Position, SquadPlayerSelection } from "../types/index.js";
 
@@ -226,5 +228,63 @@ describe("SquadValidator Domain Rules", () => {
       () => SquadValidator.validateDeadline(deadline, afterDeadline),
       SquadLockedError
     );
+  });
+});
+
+describe("calculateSquadBudget", () => {
+  it("rounds squad cost and remaining budget to one decimal place", () => {
+    const summary = calculateSquadBudget([{ price: 33.34 }, { price: 46.67 }], 100);
+    assert.deepEqual(summary, { totalCost: 80, remainingBudget: 20, isOverBudget: false });
+  });
+
+  it("flags squads above a custom budget", () => {
+    const summary = calculateSquadBudget([{ price: 40 }, { price: 35.1 }], 75);
+    assert.deepEqual(summary, { totalCost: 75.1, remainingBudget: -0.1, isOverBudget: true });
+  });
+});
+
+describe("SquadValidator.sanitizeSquadName", () => {
+  it("trims leading and trailing whitespace", () => {
+    assert.equal(SquadValidator.sanitizeSquadName(" My Team "), "My Team");
+  });
+
+  it("collapses consecutive whitespace into a single space", () => {
+    assert.equal(SquadValidator.sanitizeSquadName("My    Fantasy \t\n XI"), "My Fantasy XI");
+  });
+
+  it("strips control and invisible format characters", () => {
+    assert.equal(SquadValidator.sanitizeSquadName("My\u0000 Te\bam​\u007F"), "My Team");
+  });
+
+  it("rejects names shorter than 3 printable characters", () => {
+    for (const name of ["", "     ", " \t\n ", "ab", " a\u0000b ", "​​​", undefined]) {
+      assert.throws(
+        () => SquadValidator.sanitizeSquadName(name),
+        (err: unknown) =>
+          err instanceof SquadValidationError && err.message === "Squad name must be at least 3 characters"
+      );
+    }
+    assert.equal(SquadValidator.sanitizeSquadName(" abc "), "abc");
+  });
+
+  it("accepts a name at exactly the 30-character limit", () => {
+    const name = "A".repeat(MAX_SQUAD_NAME_LENGTH);
+    assert.equal(SquadValidator.sanitizeSquadName(name), name);
+  });
+
+  it("rejects names exceeding 30 characters", () => {
+    const tooLong = "A".repeat(MAX_SQUAD_NAME_LENGTH + 1);
+    assert.throws(
+      () => SquadValidator.sanitizeSquadName(tooLong),
+      (err: unknown) =>
+        err instanceof SquadValidationError &&
+        err.message === `Squad name must not exceed ${MAX_SQUAD_NAME_LENGTH} characters`
+    );
+  });
+
+  it("rejects an over-length name even after whitespace collapses", () => {
+    // 29 "A"s + collapsed space + 2 "B"s = 32 chars after sanitizing — still over the limit.
+    const tooLong = `${"A".repeat(29)}   ${"B".repeat(2)}`;
+    assert.throws(() => SquadValidator.sanitizeSquadName(tooLong), SquadValidationError);
   });
 });

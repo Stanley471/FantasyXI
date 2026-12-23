@@ -1,5 +1,11 @@
+import type { PrismaClient } from "@prisma/client";
 import { prisma } from "../../config/db.js";
 import { ChipType, Position, SQUAD_RULES } from "../../types/index.js";
+import type {
+  LeagueScoringConfig,
+} from "../../models/leagueScoringConfig.js";
+import { parseLeagueScoringConfig } from "../../models/leagueScoringConfig.js";
+import { resolveActiveChipEffect } from "../../models/leagueChipConfig.js";
 
 /**
  * Scoring and Fantasy Points Calculation Service.
@@ -34,8 +40,27 @@ export interface PlayerScoreDetail {
 
 export interface LineupScoreOptions {
   chip?: ChipType | null;
+  /** Chip runtime metadata (for example the revealed Mystery Chip effect) */
+  metadata?: unknown;
   /** Transfer point deduction for the gameweek (e.g. 4 per extra transfer) */
   transferCost?: number;
+  scoringConfig?: LeagueScoringConfig;
+}
+
+export interface PlayerGameweekScoringStats {
+  minutes: number;
+  totalPoints: number;
+  goals?: number;
+  assists?: number;
+  cleanSheet?: boolean;
+  goalsConceded?: number;
+  saves?: number;
+  penaltiesSaved?: number;
+  penaltiesMissed?: number;
+  yellowCards?: number;
+  redCards?: number;
+  ownGoals?: number;
+  bonus?: number;
 }
 
 export interface GameweekCalculationResult {
@@ -50,7 +75,212 @@ export interface GameweekCalculationResult {
   lineupDetails: PlayerScoreDetail[];
 }
 
+/** Live per-position counts of the current starting XI. */
+export interface FormationCounts {
+  gkp: number;
+  def: number;
+  mid: number;
+  fwd: number;
+}
+
+/**
+ * Dynamic Auto-Substitution Engine.
+ *
+ * Applies FPL bench rules while guaranteeing that every individual swap keeps
+ * the resulting formation valid (>= 1 GKP, >= 3 DEF, >= 2 MID, >= 1 FWD).
+ *
+ * Rules enforced:
+ * - A non-playing starter (0 minutes) may be replaced.
+ * - The bench is evaluated in bench priority order (positionOrder ascending).
+ * - A bench player is skipped when bringing them on would invalidate the
+ *   formation, and the algorithm moves to the next eligible bench player.
+ * - A goalkeeper can only be replaced by the bench goalkeeper.
+ * - A bench player who played 0 minutes can never be subbed in.
+ * - A bench player who was already subbed in is no longer eligible.
+ * - Position counts are recomputed live so chained swaps stay formation-safe.
+ */
+export class AutoSubstitutionEngine {
+  public static countFormation(players: PlayerScoreDetail[]): FormationCounts {
+    const counts: FormationCounts = { gkp: 0, def: 0, mid: 0, fwd: 0 };
+    for (const p of players) {
+      switch (p.position) {
+        case Position.GKP:
+          counts.gkp++;
+          break;
+        case Position.DEF:
+          counts.def++;
+          break;
+        case Position.MID:
+          counts.mid++;
+          break;
+        case Position.FWD:
+          counts.fwd++;
+          break;
+      }
+    }
+    return counts;
+  }
+
+  /**
+   * Returns true when replacing `starter` with `candidate` keeps the formation
+   * within the platform's minimum starting requirements.
+   */
+  public static swapKeepsFormationValid(
+    starter: PlayerScoreDetail,
+    candidate: PlayerScoreDetail,
+    counts: FormationCounts
+  ): boolean {
+    const next: FormationCounts = {
+      gkp:
+        counts.gkp -
+        (starter.position === Position.GKP ? 1 : 0) +
+        (candidate.position === Position.GKP ? 1 : 0),
+      def:
+        counts.def -
+        (starter.position === Position.DEF ? 1 : 0) +
+        (candidate.position === Position.DEF ? 1 : 0),
+      mid:
+        counts.mid -
+        (starter.position === Position.MID ? 1 : 0) +
+        (candidate.position === Position.MID ? 1 : 0),
+      fwd:
+        counts.fwd -
+        (starter.position === Position.FWD ? 1 : 0) +
+        (candidate.position === Position.FWD ? 1 : 0),
+    };
+
+    return (
+      next.gkp >= SQUAD_RULES.MIN_STARTERS.GKP &&
+      next.def >= SQUAD_RULES.MIN_STARTERS.DEF &&
+      next.mid >= SQUAD_RULES.MIN_STARTERS.MID &&
+      next.fwd >= SQUAD_RULES.MIN_STARTERS.FWD
+    );
+  }
+
+  /**
+   * Resolves automatic bench substitutions for non-playing starters.
+   *
+   * Mutates the `subbedIn` / `subbedOut` flags on the supplied details and
+   * returns the final starting XI (original starters with replacements).
+   */
+  public static resolveAutoSubstitutions(
+    starterDetails: PlayerScoreDetail[],
+    benchDetails: PlayerScoreDetail[]
+  ): PlayerScoreDetail[] {
+    const currentStarters = [...starterDetails];
+
+    for (let i = 0; i < currentStarters.length; i++) {
+      const starter = currentStarters[i];
+      if (starter.minutesPlayed > 0) {
+        continue;
+      }
+
+      const counts = AutoSubstitutionEngine.countFormation(currentStarters);
+
+      // Goalkeepers can ONLY be replaced by the bench goalkeeper
+      if (starter.position === Position.GKP) {
+        const benchGkp = benchDetails.find(
+          (b) =>
+            b.position === Position.GKP &&
+            !b.subbedIn &&
+            b.minutesPlayed > 0
+        );
+        if (benchGkp) {
+          starter.subbedOut = true;
+          benchGkp.subbedIn = true;
+          currentStarters[i] = benchGkp;
+        }
+        continue;
+      }
+
+      // Outfield player (DEF, MID, FWD): walk the bench in priority order and
+      // pick the first candidate whose swap keeps the formation valid.
+      for (const candidate of benchDetails) {
+        if (
+          candidate.position === Position.GKP ||
+          candidate.subbedIn ||
+          candidate.minutesPlayed === 0
+        ) {
+          continue;
+        }
+
+        if (
+          AutoSubstitutionEngine.swapKeepsFormationValid(
+            starter,
+            candidate,
+            counts
+          )
+        ) {
+          // Valid substitution found — apply and move on.
+          starter.subbedOut = true;
+          candidate.subbedIn = true;
+          currentStarters[i] = candidate;
+          break;
+        }
+      }
+    }
+
+    return currentStarters;
+  }
+}
+
 export class ScoringService {
+  private static readonly MAX_COMPILED_SCORERS = 256;
+  private static readonly compiledScorers = new Map<
+    string,
+    (position: Position, stats: PlayerGameweekScoringStats) => number
+  >();
+
+  private static getCompiledScorer(config: LeagueScoringConfig) {
+    const canonical = parseLeagueScoringConfig(config);
+    const key = JSON.stringify(canonical);
+    const cached = this.compiledScorers.get(key);
+    if (cached) return this.refreshCompiledScorer(key, cached);
+
+    const scorer = (position: Position, stats: PlayerGameweekScoringStats) => {
+      const minutes = stats.minutes ?? 0;
+      const goalsConcededWeight = canonical.goalsConcededPerTwo[position];
+      return (
+        (minutes > 0
+          ? minutes >= 60
+            ? canonical.appearance.sixtyOrMoreMinutes
+            : canonical.appearance.underSixtyMinutes
+          : 0) +
+        (stats.goals ?? 0) * canonical.goals[position] +
+        (stats.assists ?? 0) * canonical.assists +
+        (stats.cleanSheet ? canonical.cleanSheets[position] : 0) +
+        Math.floor((stats.goalsConceded ?? 0) / 2) * goalsConcededWeight +
+        Math.floor((stats.saves ?? 0) / 3) * canonical.savesPerThree +
+        (stats.penaltiesSaved ?? 0) * canonical.penaltySaves +
+        (stats.penaltiesMissed ?? 0) * canonical.penaltyMisses +
+        (stats.yellowCards ?? 0) * canonical.yellowCards +
+        (stats.redCards ?? 0) * canonical.redCards +
+        (stats.ownGoals ?? 0) * canonical.ownGoals +
+        (stats.bonus ?? 0) * canonical.bonus
+      );
+    };
+
+    if (this.compiledScorers.size >= this.MAX_COMPILED_SCORERS) {
+      const oldestKey = this.compiledScorers.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.compiledScorers.delete(oldestKey);
+      }
+    }
+    this.compiledScorers.set(key, scorer);
+    return scorer;
+  }
+
+  private static refreshCompiledScorer(
+    key: string,
+    scorer: (position: Position, stats: PlayerGameweekScoringStats) => number
+  ) {
+    this.compiledScorers.delete(key);
+    this.compiledScorers.set(key, scorer);
+    return scorer;
+  }
+  /** The database client is injectable so scoring can be exercised against in-memory fakes. */
+  constructor(private readonly db: PrismaClient = prisma) {}
+
   /**
    * Pure function to calculate gameweek score for a squad given players and their stats.
    * Enables complete automated unit testing without requiring database mocks.
@@ -64,7 +294,7 @@ export class ScoringService {
       isViceCaptain: boolean;
       positionOrder: number; // 1 to 15 (1-11 starters, 12 bench GKP, 13-15 bench outfield)
     }>,
-    statsMap: Map<number, { minutes: number; totalPoints: number }>,
+    statsMap: Map<number, PlayerGameweekScoringStats>,
     options: LineupScoreOptions = {}
   ): {
     startingPoints: number;
@@ -75,7 +305,27 @@ export class ScoringService {
     details: PlayerScoreDetail[];
   } {
     const chip = options.chip ?? null;
-    const isBenchBoost = chip === ChipType.BENCH_BOOST;
+    const effectiveChip = resolveActiveChipEffect(chip, options.metadata);
+    const isBenchBoost = effectiveChip === ChipType.BENCH_BOOST;
+    if (options.scoringConfig) {
+      const scorer = this.getCompiledScorer(options.scoringConfig);
+      const calculatedStats = new Map<number, PlayerGameweekScoringStats>();
+      for (const player of players) {
+        const stats = statsMap.get(player.playerId) ?? {
+          minutes: 0,
+          totalPoints: 0,
+        };
+        calculatedStats.set(player.playerId, {
+          minutes: stats.minutes,
+          totalPoints: scorer(player.position, stats),
+        });
+      }
+      return this.calculateLineupScore(players, calculatedStats, {
+        chip,
+        metadata: options.metadata,
+        transferCost: options.transferCost,
+      });
+    }
 
     // 1. Separate starters and bench
     const starterDetails: PlayerScoreDetail[] = [];
@@ -105,62 +355,20 @@ export class ScoringService {
       }
     }
 
-    // Sort bench by positionOrder ascending (standard bench priority)
+    // Sort bench by positionOrder ascending (standard bench priority), and starters
+    // too so auto-subs resolve in pitch order whatever order the caller supplied
+    starterDetails.sort((a, b) => a.positionOrder - b.positionOrder);
     benchDetails.sort((a, b) => a.positionOrder - b.positionOrder);
 
     // 2. Perform auto-substitutions for starters who played 0 minutes
     // (skipped with Bench Boost, where every bench player already scores)
-    // Current formation counts in starting XI
-    const currentStarters = [...starterDetails];
+    let currentStarters: PlayerScoreDetail[] = [...starterDetails];
 
-    for (let i = 0; i < currentStarters.length && !isBenchBoost; i++) {
-      const starter = currentStarters[i];
-      if (starter.minutesPlayed > 0) {
-        continue;
-      }
-
-      // Starter didn't play (0 minutes) -> try to find a valid bench sub
-      if (starter.position === Position.GKP) {
-        // Goalkeepers can ONLY be replaced by the bench goalkeeper
-        const benchGkp = benchDetails.find(
-          (b) => b.position === Position.GKP && !b.subbedIn && b.minutesPlayed > 0
-        );
-        if (benchGkp) {
-          starter.subbedOut = true;
-          benchGkp.subbedIn = true;
-          currentStarters[i] = benchGkp;
-        }
-      } else {
-        // Outfield player (DEF, MID, FWD) -> check bench in order
-        // Must ensure that removing starter and adding candidate leaves valid formation:
-        // >= 3 DEF, >= 2 MID, >= 1 FWD
-        const currentDef = currentStarters.filter((s) => s.position === Position.DEF).length;
-        const currentMid = currentStarters.filter((s) => s.position === Position.MID).length;
-        const currentFwd = currentStarters.filter((s) => s.position === Position.FWD).length;
-
-        for (const candidate of benchDetails) {
-          if (candidate.position === Position.GKP || candidate.subbedIn || candidate.minutesPlayed === 0) {
-            continue;
-          }
-
-          // Check hypothetical formation if candidate replaces starter
-          const newDef = currentDef - (starter.position === Position.DEF ? 1 : 0) + (candidate.position === Position.DEF ? 1 : 0);
-          const newMid = currentMid - (starter.position === Position.MID ? 1 : 0) + (candidate.position === Position.MID ? 1 : 0);
-          const newFwd = currentFwd - (starter.position === Position.FWD ? 1 : 0) + (candidate.position === Position.FWD ? 1 : 0);
-
-          if (
-            newDef >= SQUAD_RULES.MIN_STARTERS.DEF &&
-            newMid >= SQUAD_RULES.MIN_STARTERS.MID &&
-            newFwd >= SQUAD_RULES.MIN_STARTERS.FWD
-          ) {
-            // Valid substitution found!
-            starter.subbedOut = true;
-            candidate.subbedIn = true;
-            currentStarters[i] = candidate;
-            break;
-          }
-        }
-      }
+    if (!isBenchBoost) {
+      currentStarters = AutoSubstitutionEngine.resolveAutoSubstitutions(
+        starterDetails,
+        benchDetails
+      );
     }
 
     // 3. Determine Captain multiplier (2x, or 3x with Triple Captain)
@@ -180,7 +388,7 @@ export class ScoringService {
       activeCaptain = designatedCaptain;
     }
 
-    const captainMultiplier = chip === ChipType.TRIPLE_CAPTAIN ? 3 : 2;
+    const captainMultiplier = effectiveChip === ChipType.TRIPLE_CAPTAIN ? 3 : 2;
     if (activeCaptain) {
       activeCaptain.multiplier = captainMultiplier;
       activeCaptain.effectivePoints = activeCaptain.rawPoints * captainMultiplier;
@@ -211,9 +419,11 @@ export class ScoringService {
       (a, b) => a.positionOrder - b.positionOrder
     );
 
-    // Wildcard and Free Hit waive transfer point deductions
+    // Wildcard, Free Hit and Limitless Wildcard waive transfer point deductions
     const transferCost =
-      chip === ChipType.WILDCARD || chip === ChipType.FREE_HIT
+      effectiveChip === ChipType.WILDCARD ||
+      effectiveChip === ChipType.FREE_HIT ||
+      effectiveChip === ChipType.LIMITLESS_WILDCARD
         ? 0
         : options.transferCost ?? 0;
 
@@ -247,7 +457,7 @@ export class ScoringService {
     squadId: string,
     gameweekId: number
   ): Promise<GameweekCalculationResult> {
-    const squad = await prisma.squad.findUnique({
+    const squad = await this.db.squad.findUnique({
       where: { id: squadId },
       include: {
         players: {
@@ -263,19 +473,25 @@ export class ScoringService {
 
     // Fetch stats for all players in the squad for this gameweek
     const playerIds = squad.players.map((p) => p.playerId);
-    const statsList = await prisma.playerGameweekStats.findMany({
+    const statsList = await this.db.playerGameweekStats.findMany({
       where: {
         gameweekId,
         playerId: { in: playerIds },
       },
     });
 
-    const statsMap = new Map<number, { minutes: number; totalPoints: number }>();
+    const statsMap = new Map<number, PlayerGameweekScoringStats>();
     for (const st of statsList) {
-      statsMap.set(st.playerId, {
-        minutes: st.minutes,
-        totalPoints: st.totalPoints,
-      });
+      const existing = statsMap.get(st.playerId);
+      if (existing) {
+        existing.minutes += st.minutes;
+        existing.totalPoints += st.totalPoints;
+      } else {
+        statsMap.set(st.playerId, {
+          minutes: st.minutes,
+          totalPoints: st.totalPoints,
+        });
+      }
     }
 
     const formattedPlayers = squad.players.map((sp) => ({
@@ -288,22 +504,23 @@ export class ScoringService {
     }));
 
     const [chipUsage, existingScore] = await Promise.all([
-      prisma.squadChipUsage.findUnique({
+      this.db.squadChipUsage.findUnique({
         where: { squadId_gameweekId: { squadId, gameweekId } },
       }),
-      prisma.squadGameweekScore.findUnique({
+      this.db.squadGameweekScore.findUnique({
         where: { squadId_gameweekId: { squadId, gameweekId } },
       }),
     ]);
-    const chip = chipUsage?.chipType ?? null;
+    const chip = chipUsage && !chipUsage.cancelledAt ? chipUsage.chipType : null;
 
     const result = ScoringService.calculateLineupScore(formattedPlayers, statsMap, {
       chip,
+      metadata: chipUsage?.metadata,
       transferCost: existingScore?.transferCost ?? 0,
     });
 
     // Persist into SquadGameweekScore
-    await prisma.squadGameweekScore.upsert({
+    await this.db.squadGameweekScore.upsert({
       where: {
         squadId_gameweekId: {
           squadId,
@@ -327,14 +544,62 @@ export class ScoringService {
       },
     });
 
+    // Persist the exact lineup snapshot so future Season Replay requests are
+    // independent of later transfers and formation changes.
+    const snapshotDelegate = (this.db as any).squadGameweekSnapshot;
+    if (snapshotDelegate?.upsert) {
+      const playersById = new Map<number, any>(
+        squad.players.map((selection: any) => [selection.playerId, selection.player])
+      );
+      const formationCounts = { GKP: 0, DEF: 0, MID: 0, FWD: 0 } as Record<string, number>;
+      for (const detail of result.details) {
+        const effectiveStarter = (detail.isStarter && !detail.subbedOut) || detail.subbedIn;
+        if (effectiveStarter) formationCounts[detail.position] = (formationCounts[detail.position] ?? 0) + 1;
+      }
+      const snapshotPlayers = result.details.map((detail) => {
+        const player = playersById.get(detail.playerId);
+        return {
+          playerId: detail.playerId,
+          fplId: player?.fplId ?? null,
+          displayName: player?.displayName ?? `Player ${detail.playerId}`,
+          position: detail.position,
+          teamId: player?.teamId ?? null,
+          isStarter: detail.isStarter,
+          isCaptain: detail.isCaptain,
+          isViceCaptain: detail.isViceCaptain,
+          positionOrder: detail.positionOrder,
+          multiplier: detail.multiplier,
+          minutesPlayed: detail.minutesPlayed,
+          rawPoints: detail.rawPoints,
+          effectivePoints: detail.effectivePoints,
+          subbedIn: detail.subbedIn,
+          subbedOut: detail.subbedOut,
+        };
+      });
+      const snapshotData = {
+        points: result.totalPoints,
+        benchPoints: result.benchPoints,
+        captainPoints: result.captainPoints,
+        transferCost: result.transferCost,
+        formation: `${formationCounts.DEF}-${formationCounts.MID}-${formationCounts.FWD}`,
+        players: snapshotPlayers,
+        capturedAt: new Date(),
+      };
+      await snapshotDelegate.upsert({
+        where: { squadId_gameweekId: { squadId, gameweekId } },
+        update: snapshotData,
+        create: { squadId, gameweekId, ...snapshotData },
+      });
+    }
+
     // Recalculate and update Squad.totalPoints
-    const allScores = await prisma.squadGameweekScore.findMany({
+    const allScores = await this.db.squadGameweekScore.findMany({
       where: { squadId },
       select: { points: true },
     });
     const newTotalPoints = allScores.reduce((sum, s) => sum + s.points, 0);
 
-    await prisma.squad.update({
+    await this.db.squad.update({
       where: { id: squadId },
       data: { totalPoints: newTotalPoints },
     });
@@ -350,6 +615,84 @@ export class ScoringService {
       totalPoints: result.totalPoints,
       lineupDetails: result.details,
     };
+  }
+
+  /**
+   * Calculates one squad's score under a private league's rules and persists it
+   * independently of the platform-wide FPL score.
+   */
+  public async calculateAndPersistLeagueScore(
+    leagueId: string,
+    squadId: string,
+    gameweekId: number,
+    scoringConfig: LeagueScoringConfig
+  ): Promise<number> {
+    const squad = await prisma.squad.findUnique({
+      where: { id: squadId },
+      include: {
+        players: {
+          include: { player: true },
+          orderBy: { positionOrder: "asc" },
+        },
+      },
+    });
+    if (!squad) {
+      throw new Error(`Squad ${squadId} not found`);
+    }
+
+    const playerIds = squad.players.map((player) => player.playerId);
+    const [statsList, chipUsage, existingScore] = await Promise.all([
+      prisma.playerGameweekStats.findMany({
+        where: { gameweekId, playerId: { in: playerIds } },
+      }),
+      prisma.squadChipUsage.findUnique({
+        where: { squadId_gameweekId: { squadId, gameweekId } },
+      }),
+      prisma.squadGameweekScore.findUnique({
+        where: { squadId_gameweekId: { squadId, gameweekId } },
+      }),
+    ]);
+    const statsMap = new Map<number, PlayerGameweekScoringStats>();
+    for (const stats of statsList) {
+      statsMap.set(stats.playerId, {
+        minutes: stats.minutes,
+        totalPoints: stats.totalPoints,
+        goals: stats.goals,
+        assists: stats.assists,
+        cleanSheet: stats.cleanSheet,
+        goalsConceded: stats.goalsConceded,
+        saves: stats.saves,
+        penaltiesSaved: stats.penaltiesSaved,
+        penaltiesMissed: stats.penaltiesMissed,
+        yellowCards: stats.yellowCards,
+        redCards: stats.redCards,
+        ownGoals: stats.ownGoals,
+        bonus: stats.bonus,
+      });
+    }
+    const players = squad.players.map((player) => ({
+      playerId: player.playerId,
+      position: player.player.position,
+      isStarter: player.isStarter,
+      isCaptain: player.isCaptain,
+      isViceCaptain: player.isViceCaptain,
+      positionOrder: player.positionOrder,
+    }));
+    const result = ScoringService.calculateLineupScore(players, statsMap, {
+      chip: chipUsage && !chipUsage.cancelledAt ? chipUsage.chipType : null,
+      metadata: chipUsage?.metadata,
+      transferCost: existingScore?.transferCost ?? 0,
+      scoringConfig,
+    });
+
+    await prisma.leagueGameweekScore.upsert({
+      where: {
+        leagueId_squadId_gameweekId: { leagueId, squadId, gameweekId },
+      },
+      update: { points: result.totalPoints },
+      create: { leagueId, squadId, gameweekId, points: result.totalPoints },
+    });
+    return result.totalPoints;
   }
 
   /**
@@ -371,7 +714,7 @@ export class ScoringService {
       if (endGameweekId !== undefined) whereClause.gameweekId.lte = endGameweekId;
     }
 
-    const scores = await prisma.squadGameweekScore.findMany({
+    const scores = await this.db.squadGameweekScore.findMany({
       where: whereClause,
       select: { points: true },
     });

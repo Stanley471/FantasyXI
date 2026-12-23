@@ -4,9 +4,22 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "contracts/**"
+      - ".github/workflows/rust.yml"
   pull_request:
     branches:
       - main
+    paths:
+      - "contracts/**"
+      - ".github/workflows/rust.yml"
+
+concurrency:
+  group: rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   rust-ci:
@@ -25,23 +38,61 @@ jobs:
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
 
-      - name: Cache Cargo registry and target directory
+      - name: Cache Cargo registry
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            contracts/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('contracts/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-registry-
 
+      - name: Install binaryen (wasm-opt)
+        run: sudo apt-get install -y binaryen
+
+      - name: Verify code formatting (cargo fmt)
+        run: cargo fmt --check
       - name: Run cargo build
         run: |
           cargo build --verbose
-          cargo build --target wasm32-unknown-unknown --release --verbose
+          RUSTFLAGS="-C target-feature=-reference-types" cargo build --target wasm32-unknown-unknown --release --verbose
 
-      - name: Run cargo test
-        run: cargo test --verbose
+      - name: Post-process wasm
+        run: |
+          WASM=target/wasm32-unknown-unknown/release/fantasyxi_escrow.wasm
+          wasm-opt -O --strip-producers \
+            --enable-bulk-memory \
+            --enable-sign-ext \
+            --disable-reference-types \
+            "$WASM" -o "$WASM"
+
+      - name: Run clippy linter
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run contract unit and property tests
+        run: cargo test --verbose --lib --test property_invariants
+
+      - name: Run contract fuzz and invariant harness
+        run: cargo test --verbose --test fuzz_tests --test invariant_tests
+
+      - name: Run stateful escrow invariant suite
+        run: cargo test --verbose --test escrow_state_machine_invariants
+
+      - name: Run Soroban gas and footprint profiler
+        env:
+          SOROBAN_GAS_PROFILE_OUTPUT: target/soroban-gas-footprint-report.json
+        run: cargo test --verbose --test gas_footprint_profile -- --nocapture
+
+      - name: Upload Soroban gas and footprint report
+        uses: actions/upload-artifact@v4
+        with:
+          name: soroban-gas-footprint-report
+          path: contracts/target/soroban-gas-footprint-report.json
+          if-no-files-found: error
+
+      - name: Build contract for wasm32 release target
+        run: cargo build --target wasm32-unknown-unknown --release --verbose

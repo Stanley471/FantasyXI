@@ -1,46 +1,34 @@
 "use client";
 
-import React from "react";
-import { Position, SquadPlayer, Player } from "@/types";
+import React, { useMemo } from "react";
+import { Position } from "@/types";
 import { PlayerCard } from "./PlayerCard";
 import { detectFormation } from "@/lib/formation";
 
-export interface PitchProps {
-  starters: Array<{
-    id?: number | string;
-    player?: Player | null;
-    isCaptain?: boolean;
-    isViceCaptain?: boolean;
-    positionOrder?: number;
-  }>;
-  selectedPlayerId?: number | null;
-  onPlayerClick?: (player: Player | null, position: Position, slotIndex: number) => void;
-  onSetCaptain?: (playerId: number) => void;
-  onSetViceCaptain?: (playerId: number) => void;
+import { useTeamStore } from "@/store/teamStore";
+import { useFlipAnimation } from "@/lib/flipAnimation";
+
+interface PitchProps {
+  isLoading?: boolean;
 }
 
-export const Pitch: React.FC<PitchProps> = ({
-  starters,
-  selectedPlayerId,
-  onPlayerClick,
-  onSetCaptain,
-  onSetViceCaptain,
-}) => {
-  const [contextMenu, setContextMenu] = React.useState<{
-    playerId: number;
-    playerName: string;
-    isCaptain?: boolean;
-    isViceCaptain?: boolean;
-    x: number;
-    y: number;
-  } | null>(null);
+export const Pitch: React.FC<PitchProps> = ({ isLoading = false }) => {
+  // Select the raw players array and derive `starters` with useMemo rather than
+  // inside the selector: a selector that returns a freshly filtered/sorted array
+  // on every call breaks useSyncExternalStore's reference-equality check and
+  // causes an infinite re-render loop ("Maximum update depth exceeded").
+  // Select the stable players array and derive from it: a selector returning a
+  // new array on every call makes zustand re-render forever
+  const players = useTeamStore((state) => state.players);
+  const selectedPlayerId = useTeamStore((state) => state.selectedPlayerId);
+  const selectedPlayer = players.find(
+    (player) => player.player.id === selectedPlayerId,
+  );
+  const starters = useMemo(
+    () => players.filter((p) => p.isStarter).sort((a, b) => a.positionOrder - b.positionOrder),
+    [players]
+  );
 
-  React.useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, [contextMenu]);
   // Group starters by position
   const gkpStarters = starters.filter(
     (s) => s.player?.position === Position.GKP
@@ -61,12 +49,16 @@ export const Pitch: React.FC<PitchProps> = ({
   const midSlots = midStarters.length > 0 ? midStarters : [null, null, null, null];
   const fwdSlots = fwdStarters.length > 0 ? fwdStarters : [null, null];
 
-  const currentFormation = detectFormation(starters as any);
+  const currentFormation = detectFormation(starters);
+
+  // FLIP re-ordering animation (#462): cards glide from their old slot to
+  // their new one when a swap or formation switch moves them.
+  const pitchRef = useFlipAnimation(starters);
 
   return (
-    <div className="w-full relative rounded-2xl overflow-hidden shadow-2xl border border-pitch-border bg-slate-950">
+    <div className="w-full relative rounded-2xl overflow-hidden shadow-2xl border border-pitch-border bg-slate-950" data-testid="pitch">
       {/* Tactical Grass Pitch Canvas */}
-      <div className="pitch-grass relative w-full min-h-[580px] sm:min-h-[660px] flex flex-col justify-between py-6 px-2 sm:px-6">
+      <div ref={pitchRef} className="pitch-grass relative w-full min-h-[580px] sm:min-h-[660px] flex flex-col justify-between py-6 px-2 sm:px-6">
         {/* Pitch Tactical Line Markings */}
         <div className="absolute inset-0 pointer-events-none opacity-40">
           {/* Halfway line */}
@@ -86,6 +78,11 @@ export const Pitch: React.FC<PitchProps> = ({
           <div className="flex items-center gap-2">
             <span className="text-slate-400 uppercase tracking-wider text-[11px]">Formation</span>
             <span className="text-emerald-400 font-bold">{currentFormation}</span>
+            {useTeamStore.getState().activeDragPlayer && (
+              <span className="ml-2 hidden sm:inline-block px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-[10px] text-emerald-300 animate-pulse">
+                Dragging {useTeamStore.getState().activeDragPlayer?.player.displayName} - Drop to Substitute
+              </span>
+            )}
           </div>
 
           <div className="text-[11px] text-slate-300 tracking-wide">
@@ -94,139 +91,84 @@ export const Pitch: React.FC<PitchProps> = ({
           </div>
         </div>
 
+        <p
+          role="status"
+          aria-live="polite"
+          className="relative z-10 px-3 pb-1 text-center text-[11px] text-emerald-200 sm:hidden"
+        >
+          {selectedPlayer
+            ? `Selected ${selectedPlayer.player.displayName || selectedPlayer.player.lastName}. Tap a substitute to swap.`
+            : "Tap a starter, then a substitute to swap."}
+        </p>
+
         {/* Row 1: Goalkeeper (GKP) */}
         <div className="relative z-10 flex justify-center items-center py-2">
           {gkpSlots.map((item, idx) => {
-            const isSelected = !!item?.player && item.player.id === selectedPlayerId;
             return (
-              <div
+              <PlayerCard
                 key={`gkp-${idx}`}
-                onContextMenu={(e) => {
-                  if (!item?.player || (!onSetCaptain && !onSetViceCaptain)) return;
-                  e.preventDefault();
-                  setContextMenu({
-                    playerId: item.player.id,
-                    playerName: item.player.name,
-                    isCaptain: item.isCaptain,
-                    isViceCaptain: item.isViceCaptain,
-                    x: e.clientX,
-                    y: e.clientY,
-                  });
-                }}
-              >
-                <PlayerCard
-                  player={item?.player}
-                  positionSlot={Position.GKP}
-                  isStarter={true}
-                  isCaptain={item?.isCaptain}
-                  isViceCaptain={item?.isViceCaptain}
-                  isSelectedForSwap={isSelected}
-                  onClick={() => onPlayerClick?.(item?.player || null, Position.GKP, idx)}
-                />
-              </div>
+                player={isLoading ? null : item?.player}
+                positionSlot={Position.GKP}
+                isStarter={true}
+                isCaptain={item?.isCaptain}
+                isViceCaptain={item?.isViceCaptain}
+                isLoading={isLoading}
+              />
             );
           })}
         </div>
 
         {/* Row 2: Defenders (DEF) */}
-        <div className="relative z-10 flex justify-around items-center py-2 gap-1 sm:gap-2">
+        <div className="relative z-10 flex justify-around items-center py-2 gap-x-1 sm:gap-2">
           {defSlots.map((item, idx) => {
-            const isSelected = !!item?.player && item.player.id === selectedPlayerId;
             return (
               <PlayerCard
                 key={`def-${idx}`}
-                player={item?.player}
+                player={isLoading ? null : item?.player}
                 positionSlot={Position.DEF}
                 isStarter={true}
                 isCaptain={item?.isCaptain}
                 isViceCaptain={item?.isViceCaptain}
-                isSelectedForSwap={isSelected}
-                onClick={() => onPlayerClick?.(item?.player || null, Position.DEF, idx)}
+                isLoading={isLoading}
               />
             );
           })}
         </div>
 
         {/* Row 3: Midfielders (MID) */}
-        <div className="relative z-10 flex justify-around items-center py-2 gap-1 sm:gap-2">
+        <div className="relative z-10 flex justify-around items-center py-2 gap-x-1 sm:gap-2">
           {midSlots.map((item, idx) => {
-            const isSelected = !!item?.player && item.player.id === selectedPlayerId;
             return (
               <PlayerCard
                 key={`mid-${idx}`}
-                player={item?.player}
+                player={isLoading ? null : item?.player}
                 positionSlot={Position.MID}
                 isStarter={true}
                 isCaptain={item?.isCaptain}
                 isViceCaptain={item?.isViceCaptain}
-                isSelectedForSwap={isSelected}
-                onClick={() => onPlayerClick?.(item?.player || null, Position.MID, idx)}
+                isLoading={isLoading}
               />
             );
           })}
         </div>
 
         {/* Row 4: Forwards (FWD) */}
-        <div className="relative z-10 flex justify-around items-center py-2 gap-1 sm:gap-2">
+        <div className="relative z-10 flex justify-around items-center py-2 gap-x-1 sm:gap-2">
           {fwdSlots.map((item, idx) => {
-            const isSelected = !!item?.player && item.player.id === selectedPlayerId;
             return (
               <PlayerCard
                 key={`fwd-${idx}`}
-                player={item?.player}
+                player={isLoading ? null : item?.player}
                 positionSlot={Position.FWD}
                 isStarter={true}
                 isCaptain={item?.isCaptain}
                 isViceCaptain={item?.isViceCaptain}
-                isSelectedForSwap={isSelected}
-                onClick={() => onPlayerClick?.(item?.player || null, Position.FWD, idx)}
+                isLoading={isLoading}
               />
             );
           })}
         </div>
       </div>
-
-      {contextMenu && (
-        <div
-          role="menu"
-          aria-label={`Quick-swap actions for ${contextMenu.playerName}`}
-          className="fixed z-50 min-w-[180px] rounded-lg border border-slate-700 bg-slate-900 p-1.5 shadow-xl text-xs text-slate-100"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="px-2 py-1 text-[11px] font-semibold text-slate-400 border-b border-slate-800 mb-1 truncate">
-            {contextMenu.playerName}
-          </div>
-          {onSetCaptain && (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={contextMenu.isCaptain}
-              className="w-full text-left px-2 py-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
-              onClick={() => {
-                onSetCaptain(contextMenu.playerId);
-                setContextMenu(null);
-              }}
-            >
-              Set as Captain (C)
-            </button>
-          )}
-          {onSetViceCaptain && (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={contextMenu.isViceCaptain}
-              className="w-full text-left px-2 py-1.5 rounded hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
-              onClick={() => {
-                onSetViceCaptain(contextMenu.playerId);
-                setContextMenu(null);
-              }}
-            >
-              Set as Vice-Captain (VC)
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 };

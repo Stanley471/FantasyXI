@@ -96,6 +96,10 @@ export interface NormalizedPlayer {
   goalsScored: number;
   assists: number;
   cleanSheets: number;
+  influence: number | null;
+  creativity: number | null;
+  threat: number | null;
+  ictIndex: number | null;
   form: number | null;
   status: string;
   news: string | null;
@@ -123,6 +127,10 @@ export function normalizePlayer(raw: {
   chance_of_playing_next_round?: number | null;
   selected_by_percent?: string;
   photo?: string;
+  influence?: string | number | null;
+  creativity?: string | number | null;
+  threat?: string | number | null;
+  ict_index?: string | number | null;
 }): NormalizedPlayer {
   const status = raw.status || "a";
   const isAvailable = status === "a";
@@ -143,6 +151,10 @@ export function normalizePlayer(raw: {
     goalsScored: raw.goals_scored ?? 0,
     assists: raw.assists ?? 0,
     cleanSheets: raw.clean_sheets ?? 0,
+    influence: normalizeOptionalNumber(raw.influence),
+    creativity: normalizeOptionalNumber(raw.creativity),
+    threat: normalizeOptionalNumber(raw.threat),
+    ictIndex: normalizeOptionalNumber(raw.ict_index),
     form: raw.form ? parseFloat(raw.form) : null,
     status,
     news: raw.news?.trim() || null,
@@ -153,6 +165,12 @@ export function normalizePlayer(raw: {
     photoUrl,
     isAvailable,
   };
+}
+
+function normalizeOptionalNumber(value: string | number | null | undefined): number | null {
+  if (value === undefined || value === null || value === "") return null;
+  const parsed = typeof value === "number" ? value : Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export interface NormalizedGameweek {
@@ -225,6 +243,7 @@ export function normalizeFixture(raw: {
 
 export interface NormalizedPlayerStats {
   playerFplId: number;
+  fixtureFplId: number;
   minutes: number;
   goals: number;
   assists: number;
@@ -232,8 +251,17 @@ export interface NormalizedPlayerStats {
   yellowCards: number;
   redCards: number;
   saves: number;
+  goalsConceded: number;
+  ownGoals: number;
+  penaltiesSaved: number;
+  penaltiesMissed: number;
+  bps: number;
   bonus: number;
   totalPoints: number;
+  influence?: number | null;
+  creativity?: number | null;
+  threat?: number | null;
+  ictIndex?: number | null;
 }
 
 export function normalizePlayerStats(raw: {
@@ -243,24 +271,164 @@ export function normalizePlayerStats(raw: {
     goals_scored: number;
     assists: number;
     clean_sheets: number;
+    goals_conceded?: number;
+    own_goals?: number;
+    penalties_saved?: number;
+    penalties_missed?: number;
     yellow_cards: number;
     red_cards: number;
     saves: number;
+    bps?: number;
     bonus: number;
     total_points: number;
+    influence?: string | number | null;
+    creativity?: string | number | null;
+    threat?: string | number | null;
+    ict_index?: string | number | null;
   };
-}): NormalizedPlayerStats {
-  const s = raw.stats;
-  return {
-    playerFplId: raw.id,
-    minutes: s.minutes ?? 0,
-    goals: s.goals_scored ?? 0,
-    assists: s.assists ?? 0,
-    cleanSheet: (s.clean_sheets ?? 0) > 0,
-    yellowCards: s.yellow_cards ?? 0,
-    redCards: s.red_cards ?? 0,
-    saves: s.saves ?? 0,
-    bonus: s.bonus ?? 0,
-    totalPoints: s.total_points ?? 0,
-  };
+  explain?: Array<{
+    fixture: number;
+    stats: Array<{
+      identifier: string;
+      points: number;
+      value: number;
+    }>;
+  }>;
+}): any {
+  if (!raw.explain || raw.explain.length === 0) {
+    const s = raw.stats;
+    const influence = normalizeOptionalNumber(s.influence);
+    const creativity = normalizeOptionalNumber(s.creativity);
+    const threat = normalizeOptionalNumber(s.threat);
+    const ictIndex = normalizeOptionalNumber(s.ict_index);
+    return {
+      playerFplId: raw.id,
+      minutes: s.minutes ?? 0,
+      goals: s.goals_scored ?? 0,
+      assists: s.assists ?? 0,
+      cleanSheet: (s.clean_sheets ?? 0) > 0,
+      yellowCards: s.yellow_cards ?? 0,
+      redCards: s.red_cards ?? 0,
+      saves: s.saves ?? 0,
+      goalsConceded: s.goals_conceded ?? 0,
+      ownGoals: s.own_goals ?? 0,
+      penaltiesSaved: s.penalties_saved ?? 0,
+      penaltiesMissed: s.penalties_missed ?? 0,
+      bps: s.bps ?? 0,
+      bonus: s.bonus ?? 0,
+      totalPoints: s.total_points ?? 0,
+      ...(influence !== null ? { influence } : {}),
+      ...(creativity !== null ? { creativity } : {}),
+      ...(threat !== null ? { threat } : {}),
+      ...(ictIndex !== null ? { ictIndex } : {}),
+    };
+  }
+
+  return raw.explain.map((exp) => {
+    let minutes = 0;
+    let goals = 0;
+    let assists = 0;
+    let cleanSheet = false;
+    let yellowCards = 0;
+    let redCards = 0;
+    let saves = 0;
+    // FPL's explain block omits stats that scored no points. With a single
+    // fixture the season-week totals belong to it, so use them as defaults.
+    const single = raw.explain!.length === 1;
+    let goalsConceded = single ? raw.stats.goals_conceded ?? 0 : 0;
+    let ownGoals = single ? raw.stats.own_goals ?? 0 : 0;
+    let penaltiesSaved = single ? raw.stats.penalties_saved ?? 0 : 0;
+    let penaltiesMissed = single ? raw.stats.penalties_missed ?? 0 : 0;
+    let bps = raw.stats.bps ?? 0;
+    let bonus = 0;
+    let totalPoints = 0;
+    let influence = normalizeOptionalNumber(raw.stats.influence);
+    let creativity = normalizeOptionalNumber(raw.stats.creativity);
+    let threat = normalizeOptionalNumber(raw.stats.threat);
+    let ictIndex = normalizeOptionalNumber(raw.stats.ict_index);
+
+    for (const stat of exp.stats) {
+      totalPoints += stat.points;
+      switch (stat.identifier) {
+        case "minutes":
+          minutes = stat.value;
+          break;
+        case "goals_scored":
+          goals = stat.value;
+          break;
+        case "assists":
+          assists = stat.value;
+          break;
+        case "clean_sheets":
+          cleanSheet = stat.value > 0;
+          break;
+        case "yellow_cards":
+          yellowCards = stat.value;
+          break;
+        case "red_cards":
+          redCards = stat.value;
+          break;
+        case "saves":
+          saves = stat.value;
+          break;
+        case "goals_conceded":
+          goalsConceded = stat.value;
+          break;
+        case "own_goals":
+          ownGoals = stat.value;
+          break;
+        case "penalties_saved":
+          penaltiesSaved = stat.value;
+          break;
+        case "penalties_missed":
+          penaltiesMissed = stat.value;
+          break;
+        case "bonus":
+          bonus = stat.value;
+          break;
+        case "bps":
+          bps = stat.value;
+          break;
+        case "influence":
+          influence = stat.value;
+          break;
+        case "creativity":
+          creativity = stat.value;
+          break;
+        case "threat":
+          threat = stat.value;
+          break;
+        case "ict_index":
+          ictIndex = stat.value;
+          break;
+      }
+    }
+
+    if (ictIndex === null && (influence !== null || creativity !== null || threat !== null)) {
+      ictIndex = ((influence ?? 0) + (creativity ?? 0) + (threat ?? 0)) / 10;
+    }
+
+    return {
+      playerFplId: raw.id,
+      fixtureFplId: exp.fixture,
+      minutes,
+      goals,
+      assists,
+      cleanSheet,
+      yellowCards,
+      redCards,
+      saves,
+      goalsConceded,
+      ownGoals,
+      penaltiesSaved,
+      penaltiesMissed,
+      bps,
+      bonus,
+      totalPoints,
+      ...(influence !== null ? { influence } : {}),
+      ...(creativity !== null ? { creativity } : {}),
+      ...(threat !== null ? { threat } : {}),
+      ...(ictIndex !== null ? { ictIndex } : {}),
+    };
+  });
 }

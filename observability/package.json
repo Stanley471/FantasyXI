@@ -1,0 +1,10 @@
+{
+  "name": "fantasyxi-observability",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Grafana dashboards and Prometheus scrape config for FantasyXI (Issue #643)",
+  "scripts": {
+    "test": "node --test dashboards.test.js"
+  }
+}
